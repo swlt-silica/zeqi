@@ -65,7 +65,7 @@ public class McpProtocolHandler {
             McpToolCatalog toolCatalog,
             ZeQiToolFacade toolFacade,
             ObjectProvider<BuildProperties> buildPropertiesProvider,
-            @Value("${spring.info.app.version:1.2.11-beta.3}") String fallbackVersion
+            @Value("${spring.info.app.version:1.2.11}") String fallbackVersion
     ) {
         this.configStore = configStore;
         this.sessionRegistry = sessionRegistry;

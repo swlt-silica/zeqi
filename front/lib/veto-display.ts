@@ -36,6 +36,32 @@ export function formatVetoReasonsForDisplay(reasons: string[] | undefined | null
   return reasons.map((r) => maskVetoReasonForPrivacy(r, privacyMode))
 }
 
+/**
+ * 判断单条推荐理由是否属于风险 / 等级封顶 / 红线提示（列表与气泡截断时必须优先保留，避免被正向标签挤掉）。
+ */
+export function isRiskOrCapRecommendReason(reason: string): boolean {
+  const s = (reason || '').trim()
+  if (!s) return false
+  return /^风险[：:]/.test(s) || /^红线[：:]/.test(s) || s.includes('封顶')
+}
+
+/**
+ * 稳定提权风险/封顶理由：将其排在正向标签之前，同时保持各自原有的相对顺序。
+ */
+export function prioritizeRiskReasons(reasons: readonly string[] | undefined | null): string[] {
+  if (!Array.isArray(reasons) || reasons.length === 0) return []
+  const risks: string[] = []
+  const others: string[] = []
+  for (const r of reasons) {
+    if (isRiskOrCapRecommendReason(r)) {
+      risks.push(r)
+    } else {
+      others.push(r)
+    }
+  }
+  return risks.length > 0 ? [...risks, ...others] : [...others]
+}
+
 export function classifyVetoShortcutTargets(reasons: string[] | undefined | null): {
   showBlacklistLink: boolean
   showRedlineLink: boolean

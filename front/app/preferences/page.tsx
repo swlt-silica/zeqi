@@ -17,6 +17,8 @@ import {
   ArrowRight,
   MessageSquare,
   Loader2,
+  Copy,
+  Check,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -341,11 +343,57 @@ function InlineChipInput({
 }) {
   const [draft, setDraft] = useState('')
   const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const isComposingRef = useRef(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onDraftChangeRef = useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const handleCopyAll = async () => {
+    if (values.length === 0) return
+    const text = values.join('、')
+    let ok = false
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text)
+        ok = true
+      } catch {
+        // 局域网非 HTTPS 等环境下回退到隐藏 textarea 复制
+      }
+    }
+    if (!ok && typeof document !== 'undefined') {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.top = '-9999px'
+      ta.style.opacity = '0'
+      ta.style.pointerEvents = 'none'
+      document.body.appendChild(ta)
+      try {
+        ta.focus()
+        ta.select()
+        ok = document.execCommand('copy')
+      } catch {
+        ok = false
+      } finally {
+        document.body.removeChild(ta)
+      }
+    }
+    if (ok) {
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1600)
+    }
+  }
 
   const updateDraft = (next: string) => {
     setDraft(next)
@@ -355,6 +403,11 @@ function InlineChipInput({
   useEffect(() => {
     setDraft('')
     setOpen(false)
+    setCopied(false)
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
     isComposingRef.current = false
     onDraftChangeRef.current?.('')
   }, [resetKey])
@@ -446,19 +499,42 @@ function InlineChipInput({
           {tip && <InfoTip content={tip} />}
         </div>
         {values.length > 0 && (
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onChange([])}
-            className="text-[11px] leading-none text-muted-foreground hover:text-red-500 transition-colors shrink-0"
-          >
-            清空 ({values.length})
-          </button>
+          <div className="inline-flex items-center gap-2.5 shrink-0">
+            {allowBatchSplit && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void handleCopyAll()}
+                title="复制全部标签（以顿号分隔，可直接批量粘贴到另一台设备）"
+                className={`inline-flex items-center gap-1 text-[11px] leading-none transition-colors ${
+                  copied
+                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                <span>{copied ? '已复制' : '复制'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onChange([])}
+              className="text-[11px] leading-none text-muted-foreground hover:text-red-500 transition-colors"
+            >
+              清空 ({values.length})
+            </button>
+          </div>
         )}
       </div>
 
       <div
-        onClick={() => {
+        onClick={(e) => {
+          const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+          if (sel && sel.length > 0) return
+          if (allowCustom && (e.target as HTMLElement | null)?.closest?.('[data-chip-item="true"]')) {
+            return
+          }
           inputRef.current?.focus()
           if (hasDropdown) setOpen(true)
         }}
@@ -477,11 +553,12 @@ function InlineChipInput({
         {visibleValues.map((item) => (
           <span
             key={item}
+            data-chip-item="true"
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
               singleRow ? 'shrink-0 max-w-[116px]' : 'max-w-full'
             } ${chipClasses}`}
           >
-            <span className="truncate">{item}</span>
+            <span className="truncate select-text">{item}</span>
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
@@ -489,7 +566,7 @@ function InlineChipInput({
                 e.stopPropagation()
                 onChange(values.filter((v) => v !== item))
               }}
-              className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/15 transition-colors shrink-0"
+              className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/15 transition-colors shrink-0 select-none"
               aria-label={`移除 ${item}`}
             >
               <X className="h-3 w-3" />

@@ -104,7 +104,11 @@ import { handleControlledJobLinkClick, openInControlledBrowser } from "@/lib/con
 import { getPlatformDescriptor, type PlatformId } from "@/lib/platforms"
 import { notifyStarsChanged } from "@/lib/explore-search"
 import { createSSEWithBackoff } from "@/lib/sse"
-import { formatVetoReasonsForDisplay, maskVetoReasonForPrivacy } from "@/lib/veto-display"
+import {
+  formatVetoReasonsForDisplay,
+  maskVetoReasonForPrivacy,
+  prioritizeRiskReasons,
+} from "@/lib/veto-display"
 import { usePrivacy } from "@/app/components/PrivacyProvider"
 import { getTrackColorStyle } from "@/app/preferences/components/job-track-types"
 import {
@@ -4558,9 +4562,9 @@ const AnalysisContent = memo(function AnalysisContent({
                       const isClosed = Boolean(it.platformClosed) || it.observationStatus === "CLOSED_CONFIRMED"
                       const isDelivered = it.deliveryStatus === "已投递"
 
-                      // 提取紧凑的岗位/风险微标签（剔除已在薪资/商圈/公司/新鲜度/红线徽标展示的重复理由，避免标签竖向堆叠）
-                      const compactTags = (pre?.recommendReasons || [])
-                        .filter(
+                      // 提取紧凑的岗位/风险微标签（剔除已在薪资/商圈/公司/新鲜度/红线徽标展示的重复理由，避免标签竖向堆叠；风险/封顶提示优先保留，避免被正向标签挤出前 2 槽）
+                      const compactTags = prioritizeRiskReasons(
+                        (pre?.recommendReasons || []).filter(
                           (r) =>
                             !r.startsWith("薪资") &&
                             !r.startsWith("商圈匹配") &&
@@ -4569,6 +4573,7 @@ const AnalysisContent = memo(function AnalysisContent({
                             r !== "新出热岗" &&
                             !/^(已上市|未融资|不需要融资|[A-D]轮|天使轮|\d+-\d+人|\d+人以上)/.test(r)
                         )
+                      )
                         .map((r) =>
                           maskVetoReasonForPrivacy(r, privacyMode)
                             .replace(/^成长线索[：:]\s*/, "成长: ")
@@ -4715,7 +4720,10 @@ const AnalysisContent = memo(function AnalysisContent({
                                       )}
                                       {primaryEval?.recommendReasons && primaryEval.recommendReasons.length > 0 && (
                                         <div className="border-t border-white/10 pt-1 text-[11px] text-slate-200">
-                                          {formatVetoReasonsForDisplay(primaryEval.recommendReasons.slice(0, 3), privacyMode).join(" · ")}
+                                          {formatVetoReasonsForDisplay(
+                                            prioritizeRiskReasons(primaryEval.recommendReasons).slice(0, 3),
+                                            privacyMode
+                                          ).join(" · ")}
                                         </div>
                                       )}
                                       <div className="text-[10.5px] text-slate-400">
@@ -5001,7 +5009,7 @@ const AnalysisContent = memo(function AnalysisContent({
                                 <span
                                   key={idx}
                                   className={`rounded-md px-1.5 py-0.5 text-[10.5px] leading-4 whitespace-nowrap ${
-                                    tag.includes("风险") || tag.includes("偏低") || tag.includes("红线")
+                                    tag.includes("风险") || tag.includes("偏低") || tag.includes("红线") || tag.includes("封顶")
                                       ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 font-medium"
                                       : "bg-blue-500/10 text-blue-700 dark:text-blue-300"
                                   }`}

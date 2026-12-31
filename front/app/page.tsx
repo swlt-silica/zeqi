@@ -14,7 +14,11 @@ import {
   requestOpenRemoteBrowser,
 } from '@/lib/remote-browser'
 import { getPlatformDescriptor, normalizePlatformId, type PlatformId } from '@/lib/platforms'
-import { maskVetoReasonForPrivacy } from '@/lib/veto-display'
+import {
+  isRiskOrCapRecommendReason,
+  maskVetoReasonForPrivacy,
+  prioritizeRiskReasons,
+} from '@/lib/veto-display'
 import { createSSEWithBackoff, readAiQueueSummary } from '@/lib/sse'
 import PlatformBrandLogo from '@/app/components/PlatformBrandLogo'
 import { usePrivacy } from '@/app/components/PrivacyProvider'
@@ -1843,8 +1847,9 @@ export default function HomeOverviewPage() {
                   const pre = job.preScreen
                   const grade = pre?.grade || '-'
                   const hotHr = job.responseHeat === 'HOT' || job.responseHeat === 'WARM'
-                  const reasons = (pre?.recommendReasons || [])
-                    .filter((r) => !r.startsWith('同城') && !r.startsWith('商圈'))
+                  const reasons = prioritizeRiskReasons(
+                    (pre?.recommendReasons || []).filter((r) => !r.startsWith('同城') && !r.startsWith('商圈'))
+                  )
                     .map((r) => maskVetoReasonForPrivacy(r, privacyMode))
                     .slice(0, 2)
                   const isActiveRow =
@@ -1988,7 +1993,11 @@ export default function HomeOverviewPage() {
                             {reasons.map((r, i) => (
                               <span
                                 key={i}
-                                className="rounded-md bg-slate-100/85 dark:bg-white/[0.06] text-muted-foreground px-1.5 py-0.5 text-[10.5px] whitespace-nowrap"
+                                className={`rounded-md px-1.5 py-0.5 text-[10.5px] whitespace-nowrap ${
+                                  isRiskOrCapRecommendReason(r)
+                                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 font-medium'
+                                    : 'bg-slate-100/85 dark:bg-white/[0.06] text-muted-foreground'
+                                }`}
                               >
                                 {r}
                               </span>
