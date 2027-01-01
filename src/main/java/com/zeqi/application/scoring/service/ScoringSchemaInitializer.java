@@ -81,6 +81,7 @@ public class ScoringSchemaInitializer {
             ensureGxrcTables(stmt);
             ensureExploreAndStarTables(stmt);
             ensureAiRoutingTables(stmt);
+            ensureCareerTables(stmt);
         } catch (SQLException e) {
             throw new IllegalStateException("初始化评分与观测数据库表失败", e);
         }
@@ -791,7 +792,96 @@ public class ScoringSchemaInitializer {
                 CREATE INDEX IF NOT EXISTS idx_user_resume_kind_job_track
                 ON user_resume (resume_kind, target_platform, target_job_id, target_track_id)
                 """);
+        addColumnIfMissing(stmt, cols, "user_resume", "pending_candidate_json", "TEXT");
+        addColumnIfMissing(stmt, cols, "user_resume", "previous_accepted_snapshot_json", "TEXT");
+        addColumnIfMissing(stmt, cols, "user_resume", "has_accepted", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(stmt, cols, "user_resume", "is_default_for_job", "INTEGER NOT NULL DEFAULT 1");
+        addColumnIfMissing(stmt, cols, "user_resume", "copy_of_resume_id", "INTEGER");
+        addColumnIfMissing(stmt, cols, "user_resume", "generated_origin", "TEXT");
+        addColumnIfMissing(stmt, cols, "user_resume", "tailor_mode", "TEXT");
+        // 保留旧版同岗多份记录，仅将最近修改的一份设为默认。
+        stmt.executeUpdate("""
+                UPDATE user_resume SET is_default_for_job=0 WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id,row_number() OVER (
+                            PARTITION BY lower(coalesce(target_platform,'boss')),target_job_id,coalesce(target_track_id,0)
+                            ORDER BY updated_at DESC,id DESC) AS rn
+                        FROM user_resume WHERE resume_kind='TAILORED' AND target_job_id>0 AND is_default_for_job=1
+                    ) WHERE rn>1)
+                """);
+        stmt.executeUpdate("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uk_resume_default_for_job
+                ON user_resume(lower(coalesce(target_platform,'boss')),target_job_id,coalesce(target_track_id,0))
+                WHERE resume_kind='TAILORED' AND target_job_id>0 AND is_default_for_job=1
+                """);
+        stmt.executeUpdate("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uk_resume_direction_draft
+                ON user_resume(tailor_mode,parent_resume_id,coalesce(target_track_id,0))
+                WHERE resume_kind='TAILORED' AND tailor_mode IN ('GENERAL','TRACK') AND is_default_for_job=1
+                """);
         ensureResumeTailorDismissalTable(stmt);
+    }
+
+    private void ensureCareerTables(Statement stmt) throws SQLException {
+        stmt.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS user_career_dossier (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, version_no INTEGER NOT NULL UNIQUE,
+                    is_current INTEGER NOT NULL DEFAULT 1 CHECK(is_current IN (0,1)),
+                    stage_summary TEXT NOT NULL DEFAULT '', skill_assets_json TEXT NOT NULL DEFAULT '{}',
+                    target_directions_json TEXT NOT NULL DEFAULT '[]', market_anchor_json TEXT NOT NULL DEFAULT '[]',
+                    action_roadmap_json TEXT NOT NULL DEFAULT '{}', linked_track_ids_json TEXT NOT NULL DEFAULT '[]',
+                    locked_sections_json TEXT NOT NULL DEFAULT '[]', source_session_id TEXT, change_summary TEXT,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )
+                """);
+        stmt.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS uk_user_career_dossier_current ON user_career_dossier(is_current) WHERE is_current=1");
+        stmt.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS agent_memory_item (
+                    id TEXT PRIMARY KEY NOT NULL, owner_scope TEXT NOT NULL CHECK(owner_scope IN ('USER','AGENT')),
+                    category TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('PROPOSED','ACTIVE','SUPERSEDED','REJECTED')),
+                    ttl_tier TEXT NOT NULL CHECK(ttl_tier IN ('PERMANENT','STAGE','EPHEMERAL')),
+                    fact_meta_json TEXT NOT NULL DEFAULT '{}', track_id INTEGER,
+                    title TEXT NOT NULL CHECK(length(title)<=40), content TEXT NOT NULL CHECK(length(content)<=400),
+                    content_fingerprint TEXT NOT NULL, rejected_reason_tag TEXT,
+                    confidence REAL NOT NULL DEFAULT 1 CHECK(confidence BETWEEN 0 AND 1),
+                    importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5),
+                    pinned_core INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+                    source_type TEXT NOT NULL CHECK(source_type IN ('USER_MANUAL','RESUME_EXTRACTED','QA_CONFIRMED',
+                        'CHAT_EXTRACTED','BEHAVIOR_INFERRED','SYSTEM_RULE')),
+                    source_event_id INTEGER, evidence_ref_json TEXT NOT NULL DEFAULT '[]',
+                    review_after_at TEXT, expires_at TEXT, batch_id TEXT, is_new_unreviewed INTEGER NOT NULL DEFAULT 0,
+                    valid_from TEXT NOT NULL, valid_to TEXT, superseded_by_id TEXT, embedding_blob BLOB,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    CHECK(category!='CAREER_FACT' OR (owner_scope='USER' AND ttl_tier='PERMANENT' AND expires_at IS NULL))
+                )
+                """);
+        stmt.executeUpdate("CREATE INDEX IF NOT EXISTS idx_agent_memory_scope ON agent_memory_item(status,owner_scope,category)");
+        stmt.executeUpdate("CREATE INDEX IF NOT EXISTS idx_agent_memory_core ON agent_memory_item(pinned_core,status)");
+        stmt.executeUpdate("CREATE INDEX IF NOT EXISTS idx_agent_memory_fp ON agent_memory_item(content_fingerprint)");
+        stmt.executeUpdate("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uk_agent_memory_event_fp ON agent_memory_item(source_event_id,content_fingerprint)
+                WHERE source_event_id IS NOT NULL AND content_fingerprint IS NOT NULL
+                """);
+        stmt.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS agent_memory_snapshot (
+                    id TEXT PRIMARY KEY NOT NULL, format_version INTEGER NOT NULL DEFAULT 1,
+                    trigger_type TEXT NOT NULL, batch_id TEXT, summary TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL, item_count INTEGER NOT NULL, created_at TEXT NOT NULL
+                )
+                """);
+        stmt.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS agent_user_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0,
+                    agent_enabled INTEGER NOT NULL DEFAULT 0, display_name TEXT NOT NULL DEFAULT '择栖参谋',
+                    show_edge_trigger INTEGER NOT NULL DEFAULT 1, autonomy_mode TEXT NOT NULL DEFAULT 'CONSERVATIVE',
+                    daily_token_budget INTEGER NOT NULL DEFAULT 200000, allow_local_notes_raw INTEGER NOT NULL DEFAULT 0,
+                    memory_tier TEXT NOT NULL DEFAULT 'STANDARD', memory_review_mode TEXT NOT NULL DEFAULT 'AUTO_TAGGED',
+                    consolidation_fail_streak INTEGER NOT NULL DEFAULT 0, persona_preset TEXT NOT NULL DEFAULT 'CALM_ADVISOR',
+                    career_stage TEXT NOT NULL DEFAULT 'ONBOARDING', agent_mood_state TEXT NOT NULL DEFAULT 'calm',
+                    quiet_hours_json TEXT, last_brief_at TEXT, last_consolidation_at TEXT, updated_at TEXT NOT NULL
+                )
+                """);
+        stmt.executeUpdate("INSERT OR IGNORE INTO agent_user_state(id,updated_at) VALUES(1,datetime('now','localtime'))");
     }
 
     private void ensureResumeTailorDismissalTable(Statement stmt) throws SQLException {

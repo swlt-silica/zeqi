@@ -15,6 +15,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  BookUser,
   Globe,
   LayoutDashboard,
   ListChecks,
@@ -579,6 +580,14 @@ export default function Sidebar({
       icon: FileText,
       activeStyle: 'bg-primary/10 text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]',
       iconColor: 'text-slate-500 dark:text-slate-400 group-hover:text-foreground',
+      indicatorColor: 'bg-primary',
+    },
+    {
+      href: '/assistant',
+      label: '职业档案',
+      icon: BookUser,
+      activeStyle: 'bg-primary/10 text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]',
+      iconColor: 'text-muted-foreground group-hover:text-foreground',
       indicatorColor: 'bg-primary',
     },
     {

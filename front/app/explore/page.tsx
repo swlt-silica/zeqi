@@ -62,6 +62,7 @@ import type { JobTrack } from '@/app/preferences/components/job-track-types'
 import ExploreAnalyticsPanel from './components/ExploreAnalyticsPanel'
 import { DirectionExplorerDrawer, ExploreAiInsightContent } from './components/ExploreAiPanel'
 import StarredJobsTab from './components/StarredJobsTab'
+import CompanyLookupTab from './components/CompanyLookupTab'
 
 const DEFAULT_PREF_HINT: UserPreferenceHint = {
   homeCity: null,
@@ -146,9 +147,21 @@ function gradeBadgeClass(grade?: string | null) {
 function ExplorePageContent() {
   const searchParams = useSearchParams()
 
-  const [activeTab, setActiveTab] = useState<'search' | 'stars'>(() =>
-    searchParams.get('tab') === 'stars' ? 'stars' : 'search'
-  )
+  const [activeTab, setActiveTab] = useState<'search' | 'company' | 'stars'>(() => {
+    const t = searchParams.get('tab')
+    if (t === 'stars') return 'stars'
+    if (t === 'company') return 'company'
+    return 'search'
+  })
+  const [companyLookupSeed, setCompanyLookupSeed] = useState<{
+    company: string
+    city: string
+    industry: string
+  }>(() => ({
+    company: searchParams.get('tab') === 'company' ? searchParams.get('company') || '' : '',
+    city: searchParams.get('tab') === 'company' ? searchParams.get('city') || '' : '',
+    industry: searchParams.get('tab') === 'company' ? searchParams.get('industry') || '' : '',
+  }))
 
   // 搜索表单与环境就绪态
   const [company, setCompany] = useState('')
@@ -163,6 +176,7 @@ function ExplorePageContent() {
   const [aiConfigured, setAiConfigured] = useState(false)
   const [starredCount, setStarredCount] = useState(0)
   const [starsRefreshTick, setStarsRefreshTick] = useState(0)
+  const [companyRefreshTick, setCompanyRefreshTick] = useState(0)
 
   // 折叠抽屉状态：默认全部收起，保证首屏零噪音直出岗位列表
   const [directionOpen, setDirectionOpen] = useState(false)
@@ -196,6 +210,7 @@ function ExplorePageContent() {
   const [deliveringId, setDeliveringId] = useState<number | null>(null)
   const drawerDelivery = useDrawerDelivery(drawerPlatform, drawerJob, drawerTrackId, () => {
     if (drawerJob) void openJobDetailById(drawerPlatform, drawerJob.id, drawerTrackId)
+    setCompanyRefreshTick((t) => t + 1)
   })
   const [blacklistingCompany, setBlacklistingCompany] = useState<string | null>(null)
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
@@ -354,10 +369,16 @@ function ExplorePageContent() {
     const qComp = searchParams.get('company') || ''
     const qRole = searchParams.get('role') || ''
     const qCity = searchParams.get('city') || ''
+    const qIndustry = searchParams.get('industry') || ''
     const autoLocal = searchParams.get('autoLocal') === '1'
     if (qTab === 'stars') setActiveTab('stars')
-    else if (qTab === 'search' || autoLocal) setActiveTab('search')
-    if (qComp || qRole || qCity) {
+    else if (qTab === 'company') {
+      setActiveTab('company')
+      if (qComp || qCity || qIndustry) {
+        setCompanyLookupSeed({ company: qComp, city: qCity, industry: qIndustry })
+      }
+    } else if (qTab === 'search' || autoLocal) setActiveTab('search')
+    if (qTab !== 'company' && (qComp || qRole || qCity)) {
       setCompany(qComp)
       setRole(qRole)
       setCity(qCity)
@@ -947,6 +968,7 @@ function ExplorePageContent() {
         )
         setNotice({ success: true, text: data.message || '已标记为已投递并加入「面试与 Offer」' })
         setStarsRefreshTick((t) => t + 1)
+        setCompanyRefreshTick((t) => t + 1)
       } else {
         setNotice({ success: false, text: data.message || '标记已投递失败' })
       }
@@ -985,6 +1007,7 @@ function ExplorePageContent() {
         )
         setNotice({ success: true, text: data.message || '已撤销标记并恢复为未投递' })
         setStarsRefreshTick((t) => t + 1)
+        setCompanyRefreshTick((t) => t + 1)
       } else {
         setNotice({ success: false, text: data.message || '撤销标记失败' })
       }
@@ -1041,6 +1064,7 @@ function ExplorePageContent() {
       notifyStarsChanged()
     }
     setStarsRefreshTick((t) => t + 1)
+    setCompanyRefreshTick((t) => t + 1)
     setNotice({
       success: true,
       text: data.message || (nextStarred ? '已加入「我关注的岗位」' : '已取消关注'),
@@ -1367,7 +1391,7 @@ function ExplorePageContent() {
               <InfoTip
                 maxWidth={320}
                 label="探索寻岗说明"
-                content="跨平台快速检索公司与岗位（支持毫秒查本机与实时按需搜），并在「我关注的岗位」统一管理全站星标与平台收藏。"
+                content="跨平台快速检索公司与岗位（支持毫秒查本机与实时按需搜）、独立查任意一家公司口碑与本机足迹，并在「我关注的岗位」统一管理全站星标与平台收藏。"
               />
             </div>
           </>
@@ -1383,6 +1407,16 @@ function ExplorePageContent() {
             >
               <Search className="h-4 w-4 shrink-0" />
               <span>定向寻岗</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'company'}
+              onClick={() => setActiveTab('company')}
+              className={floatingTabButtonClass(activeTab === 'company', 'teal')}
+            >
+              <Building2 className="h-4 w-4 shrink-0" />
+              <span>查一家公司</span>
             </button>
             <button
               type="button"
@@ -1450,6 +1484,15 @@ function ExplorePageContent() {
           onOpenJobDetail={(p, rowId, trackId, tab) => void openJobDetailById(p, rowId, trackId, tab)}
           onCountChange={setStarredCount}
           onJobUnstarred={handleJobUnstarredFromTab}
+          onNotice={setNotice}
+        />
+      ) : activeTab === 'company' ? (
+        <CompanyLookupTab
+          initialCompany={companyLookupSeed.company}
+          initialCity={companyLookupSeed.city}
+          initialIndustry={companyLookupSeed.industry}
+          refreshTick={companyRefreshTick}
+          onOpenJobDetail={(p, rowId, trackId, tab) => void openJobDetailById(p, rowId, trackId, tab)}
           onNotice={setNotice}
         />
       ) : (
@@ -2230,8 +2273,13 @@ function ExplorePageContent() {
         onToggleIgnore={(target) => void handleDrawerToggleIgnore(target)}
         onBlacklistCompany={(comp) => void handleDrawerBlacklistCompany(comp)}
         onQueueAiDeep={handleDrawerQueueAiDeep}
+        onCompanyNotesChanged={() => setCompanyRefreshTick((t) => t + 1)}
+        onCompanyResearchRefreshed={() => setCompanyRefreshTick((t) => t + 1)}
         onReportNotice={setNotice}
-        onTrackerChanged={() => setStarsRefreshTick((t) => t + 1)}
+        onTrackerChanged={() => {
+          setStarsRefreshTick((t) => t + 1)
+          setCompanyRefreshTick((t) => t + 1)
+        }}
       />
 
       {aiConfirmDialog}

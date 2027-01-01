@@ -98,8 +98,19 @@ public class PreScreenScoringService {
     @Autowired(required = false)
     private JobTrackService jobTrackService;
 
+    @Autowired(required = false)
+    private com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator;
+
     public void setJobTrackServiceForTesting(JobTrackService jobTrackService) {
         this.jobTrackService = jobTrackService;
+    }
+
+    public void setMonitorCoordinatorForTesting(com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator) {
+        this.monitorCoordinator = monitorCoordinator;
+    }
+
+    private boolean isMaintenanceFrozen() {
+        return monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen();
     }
 
     private long resolveDefaultTrackId() {
@@ -410,7 +421,7 @@ public class PreScreenScoringService {
     }
 
     public RescoreSummary rescoreJobsConsistent(String platform, PreferenceProfileDto profile, int syncLimit, long trackId) {
-        if (profile == null || !isCurrentProfile(profile)) return new RescoreSummary(0, 0, 0, false);
+        if (profile == null || isMaintenanceFrozen() || !isCurrentProfile(profile)) return new RescoreSummary(0, 0, 0, false);
         long effectiveTrackId = trackId > 0 ? trackId : resolveDefaultTrackId();
         String p = ScoringModels.normalizePlatform(platform);
         int total = loadTrackScoringViews(p, profile, effectiveTrackId).size();
@@ -433,7 +444,9 @@ public class PreScreenScoringService {
         try {
             rescoreExecutor.submit(() -> {
                 try {
-                    if (pendingRescores.get(effectiveTrackId) == request) rescoreAllJobs(p, profile, effectiveTrackId);
+                    if (!isMaintenanceFrozen() && pendingRescores.get(effectiveTrackId) == request) {
+                        rescoreAllJobs(p, profile, effectiveTrackId);
+                    }
                 } catch (RuntimeException e) {
                     log.warn("后台预筛重算失败（偏好版本 {}）", request.revision(), e);
                 } finally {
@@ -628,6 +641,9 @@ public class PreScreenScoringService {
     private int runInWriteLockTransaction(IntSupplier action) {
         WRITE_LOCK.lock();
         try {
+            if (isMaintenanceFrozen()) {
+                return 0;
+            }
             for (int attempt = 1; ; attempt++) {
                 try {
                     int updated;

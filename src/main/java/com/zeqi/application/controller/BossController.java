@@ -299,7 +299,8 @@ public class BossController {
             }
             expected = new PreviewSelection(parseOptionalLong(selection.get("resumeId")),
                     parseOptionalLong(selection.get("trackId")), source,
-                    selection.get("imageSha256") instanceof String digest ? digest : null);
+                    selection.get("imageSha256") instanceof String digest ? digest : null,
+                    Boolean.TRUE.equals(selection.get("imagePredatesSuggestion")));
         }
         PreviewSelection selection = expected;
         java.util.function.Supplier<Map<String, Object>> action = () -> selection == null

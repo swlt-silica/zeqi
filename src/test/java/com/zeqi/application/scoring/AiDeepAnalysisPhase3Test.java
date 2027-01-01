@@ -1122,6 +1122,7 @@ class AiDeepAnalysisPhase3Test {
                 new ResumeDocumentExtractor(), new ResumeParserService(null, null), runtime);
         ReflectionTestUtils.setField(resumeService, "transactionManager", transactionManager);
         ReflectionTestUtils.setField(resumeService, "bossService", bossService);
+        aiDeepService.setUserResumeServiceForTesting(resumeService);
         return new TestHarness(
                 evalMapper, taskMapper, cacheMapper, trackerMapper, bossService, configService,
                 profileService, profile, webSearchService, companyResearchService, aiDeepService, queueService, trackerService, resumeService
@@ -2125,6 +2126,7 @@ class AiDeepAnalysisPhase3Test {
         // 3. AI 参谋池正确标记 hasResumeTailor & 计数
         AiAdvisorService advisor = new AiAdvisorService(
                 h.configService, h.bossService, h.evaluationMapper, h.queueService, h.aiDeepService, h.webSearchService);
+        ReflectionTestUtils.setField(advisor,"userResumeService",h.resumeService);
         Map<String, Object> pool = advisor.getAdvisorPool();
         @SuppressWarnings("unchecked")
         List<AiAdvisorPoolItemDto> items = (List<AiAdvisorPoolItemDto>) pool.get("items");
@@ -2139,14 +2141,16 @@ class AiDeepAnalysisPhase3Test {
         assertEquals(pack1.getTailoredSummary(), cached.getTailoredSummary());
 
         // 5. 空 JSON 响应被拦截，既有微调方案不被覆写
-        String savedJson = h.evaluationMapper.selectById(stage1.getId()).getResumeTailorJson();
+        assertNull(h.evaluationMapper.selectById(stage1.getId()).getResumeTailorJson());
+        String savedJson = h.resumeService.findTailorWorkspaceForJob("boss",701L,null).getPendingCandidateJson();
+        assertNotNull(savedJson);
         h.aiDeepService.setLlmCallerForTesting((sys, user, expectJson, timeout) -> stubAnswer("{}"));
         assertThrows(IllegalStateException.class, () -> h.aiDeepService.generateResumeTailorForBossJob(701L, true));
-        assertEquals(savedJson, h.evaluationMapper.selectById(stage1.getId()).getResumeTailorJson());
+        assertEquals(savedJson,h.resumeService.findTailorWorkspaceForJob("boss",701L,null).getPendingCandidateJson());
         h.aiDeepService.setLlmCallerForTesting((sys, user, expectJson, timeout) ->
                 stubAnswer(validTailorJson.replace("\"NOT_MATCHED\"", "\"UNKNOWN\"")));
         assertThrows(IllegalStateException.class, () -> h.aiDeepService.generateResumeTailorForBossJob(701L, true));
-        assertEquals(savedJson, h.evaluationMapper.selectById(stage1.getId()).getResumeTailorJson());
+        assertEquals(savedJson,h.resumeService.findTailorWorkspaceForJob("boss",701L,null).getPendingCandidateJson());
 
         // 6. 生成期间 Stage 1 并发更新：迟到微调结果被拒写，且重跑 Stage 1 保留旧微调并标为 stale
         h.aiDeepService.setLlmCallerForTesting((sys, user, expectJson, timeout) -> {
@@ -2155,7 +2159,7 @@ class AiDeepAnalysisPhase3Test {
             return stubAnswer(validTailorJson.replace("8年研发", "迟到覆写"));
         });
         assertThrows(IllegalStateException.class, () -> h.aiDeepService.generateResumeTailorForBossJob(701L, true));
-        assertEquals(savedJson, h.evaluationMapper.selectById(stage1.getId()).getResumeTailorJson());
+        assertEquals(savedJson,h.resumeService.findTailorWorkspaceForJob("boss",701L,null).getPendingCandidateJson());
         ResumeTailorPackDto afterReeval = h.aiDeepService.getAiReportForBossJob(701L, null).getResumeTailor();
         assertNotNull(afterReeval, "重跑 Stage 1 必须保留既有简历微调方案");
         assertTrue(afterReeval.isStale(), "Stage 1 更新后旧微调方案必须标为 stale 提示重生成");
@@ -2206,7 +2210,7 @@ class AiDeepAnalysisPhase3Test {
         assertFalse(h.aiDeepService.generateResumeTailorForBossJob(job.getId(), false).isStale());
         assertEquals(2, tailorPrompts.size(), "当前方案应复用缓存");
 
-        String saved = h.evaluationMapper.selectById(stageOne.getId()).getResumeTailorJson();
+        String saved = h.resumeService.findTailorWorkspaceForJob("boss",job.getId(),null).getPendingCandidateJson();
         h.aiDeepService.setLlmCallerForTesting((sys, user, expectJson, timeout) -> {
             job.setJobDescription("生成期间又复扫到新的岗位描述。");
             return stubAnswer(simpleTailorDraft());
@@ -2214,7 +2218,7 @@ class AiDeepAnalysisPhase3Test {
         IllegalStateException changedJd = assertThrows(IllegalStateException.class,
                 () -> h.aiDeepService.generateResumeTailorForBossJob(job.getId(), true));
         assertTrue(changedJd.getMessage().contains("岗位信息已更新"));
-        assertEquals(saved, h.evaluationMapper.selectById(stageOne.getId()).getResumeTailorJson());
+        assertEquals(saved,h.resumeService.findTailorWorkspaceForJob("boss",job.getId(),null).getPendingCandidateJson());
     }
 
     @Test
@@ -2334,11 +2338,9 @@ class AiDeepAnalysisPhase3Test {
         AtomicInteger calls = new AtomicInteger();
         AiDeepAnalysisService.LlmCaller tailor = (s, u, j, t) -> {
             calls.incrementAndGet();
-            assertTrue(u.contains("大专"));
             assertTrue(u.contains("焊接"));
-            assertTrue(u.contains("雅思"));
-            assertTrue(u.contains("支教"));
-            assertTrue(u.contains("2020.06 - 2022.01"));
+            assertFalse(u.contains("支教"), "旧画像项目不能作为当前母版证据");
+            assertFalse(u.contains("2020.06 - 2022.01"));
             for (String excluded : List.of("博士", "A_ONLY_SKILL", "PRIVATE_COMPANY_CONTACT", "synthetic_contact", "13800009999")) {
                 assertFalse(u.contains(excluded), excluded);
             }
@@ -2350,14 +2352,14 @@ class AiDeepAnalysisPhase3Test {
         assertEquals(0, calls.get());
         var pack = h.aiDeepService.generateResumeTailorForJob("boss", job.getId(), false, selectedId);
         assertEquals(selected.resume().getUpdatedAt(), pack.getSourceResumeUpdatedAt());
-        assertTrue(pack.getTailoredResumeMarkdown().contains("大专"));
+        assertTrue(pack.getTailoredResumeMarkdown().contains("焊接"));
         assertFalse(pack.getTailoredResumeMarkdown().contains("A_ONLY_SKILL"));
         assertEquals(pack.getGeneratedAt(), h.aiDeepService.generateResumeTailorForJob("boss", job.getId(), false, selectedId).getGeneratedAt());
         assertEquals(1, calls.get());
 
         resumes.updateResumeContent(selectedId, ResumeModels.UpdateResumeContentRequest.builder().structuredMarkdown("## 履历\n修订焊接培训流程").build());
         assertTrue(h.aiDeepService.getAiReportForBossJob(job.getId(), null).getResumeTailor().isStale());
-        assertTrue(resumes.getResumeDetail(resumes.findTailoredResumeForJob("boss", job.getId()).getId()).resume().isTailorStale());
+        assertTrue(resumes.getResumeDetail(resumes.findTailorWorkspaceForJob("boss", job.getId(),null).getId()).resume().isTailorStale());
         assertNotEquals(pack.getGeneratedAt(), h.aiDeepService.generateResumeTailorForJob("boss", job.getId(), false, selectedId).getGeneratedAt());
         assertEquals(2, calls.get());
 
@@ -2366,8 +2368,28 @@ class AiDeepAnalysisPhase3Test {
         ReflectionTestUtils.setField(center, "evaluationMapper", h.evaluationMapper);
         ReflectionTestUtils.setField(center, "companyResearchService", h.companyResearchService);
         center.setLlmCaller(tailor::call);
-        center.tailorResume(selectedId, ResumeModels.TailorResumeRequest.builder().platform("boss").jobId(job.getId()).build());
+        var fromCenter=center.tailorResume(selectedId, ResumeModels.TailorResumeRequest.builder()
+                .platform("boss").jobId(job.getId()).build());
         assertEquals(3, calls.get());
+        var current=resumes.changeTailored(fromCenter.getSavedResumeId(),"accept",new ResumeModels.VersionAction(
+                fromCenter.getExpectedTailoredUpdatedAt(),"## 履历\n修订焊接培训流程，手工补充的现场带教",null,null,null,null,null,null));
+        var again=h.aiDeepService.generateResumeTailorForJob("boss",job.getId(),true,selectedId);
+        assertEquals(current.resume().getId(),again.getSavedResumeId());
+        assertTrue(again.getTailoredResumeMarkdown().contains("手工补充的现场带教"));
+
+        var general=center.tailorResume(selectedId,ResumeModels.TailorResumeRequest.builder().mode("GENERAL").build());
+        var approved=resumes.changeTailored(general.getSavedResumeId(),"accept",new ResumeModels.VersionAction(
+                general.getExpectedTailoredUpdatedAt(),"只在优化母版里出现的内容",null,null,null,null,null,null));
+        var derived=resumes.changeTailored(general.getSavedResumeId(),"master",new ResumeModels.VersionAction(
+                approved.resume().getUpdatedAt(),null,null,"优化副本",null,null,null,null));
+        var basedOnCopy=h.aiDeepService.generateResumeTailorForJob("boss",job.getId(),true,derived.resume().getId());
+        assertEquals(derived.resume().getId(),basedOnCopy.getSourceResumeId());
+        assertEquals(selectedId,basedOnCopy.getEvidenceResumeId());
+        assertFalse(basedOnCopy.getTailoredResumeMarkdown().contains("只在优化母版里出现"));
+        assertFalse(h.aiDeepService.getAiReportForBossJob(job.getId(),null).getResumeTailor().isStale());
+        resumes.updateResumeContent(selectedId,ResumeModels.UpdateResumeContentRequest.builder()
+                .structuredMarkdown("已修改原始焊接经历").build());
+        assertTrue(h.aiDeepService.getAiReportForBossJob(job.getId(),null).getResumeTailor().isStale());
     }
 
     @Test

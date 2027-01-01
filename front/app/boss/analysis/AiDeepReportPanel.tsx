@@ -179,6 +179,9 @@ export type ResumeKeywordAlignment = {
 }
 
 export type ResumeTailorPack = {
+  savedResumeId?: number
+  updatedAt?: string
+  pending?: boolean
   generatedAt?: string
   sourceAnalyzedAt?: string
   sourceScoringRevision?: number | null
@@ -365,6 +368,7 @@ export default function AiDeepReportPanel({
   onReportNotice,
   onTrackerChanged,
   onCompanyNotesChanged,
+  onCompanyResearchRefreshed,
 }: {
   platform?: PlatformId
   job: BossJob
@@ -378,6 +382,7 @@ export default function AiDeepReportPanel({
   onReportNotice?: (notice: { success: boolean; text: string }) => void
   onTrackerChanged?: (jobId: number, next: ApplicationTracker | null) => void
   onCompanyNotesChanged?: (jobId: number, notes: SavedCompanyNotes) => void
+  onCompanyResearchRefreshed?: (jobId: number) => void
 }) {
   const { privacyMode } = usePrivacy()
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
@@ -520,6 +525,7 @@ export default function AiDeepReportPanel({
       })
       if (data.success) {
         await loadReport()
+        onCompanyResearchRefreshed?.(job.id)
       }
     } catch {
       onReportNotice?.({ success: false, text: "刷新公司背调失败，请检查后端连接" })

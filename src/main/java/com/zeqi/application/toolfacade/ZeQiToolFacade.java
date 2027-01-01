@@ -1214,7 +1214,7 @@ public class ZeQiToolFacade {
 
         // 增量合并保护（Fail-Closed）：先严格读取同岗同方向已有定制优化档案；
         // 读取失败时直接终止写入，绝不吞错覆盖用户既有改写清单、手改开场白或原绑定母版
-        var existingEntity = userResumeService.findTailoredResumeForJob(resolved.platform(), job.getId(), effectiveTrackId);
+        var existingEntity = userResumeService.findTailorWorkspaceForJob(resolved.platform(), job.getId(), effectiveTrackId);
         UserResumeService.ResumeDetailResult existingDetail = null;
         Long safeOverwriteId = null;
         if (existingEntity != null) {
@@ -1231,7 +1231,9 @@ public class ZeQiToolFacade {
                 throw new IllegalStateException("已有岗位优化建议详情不可读取，已终止局部回写以防覆盖既有成果");
             }
         }
-        ResumeModels.ResumeTailorWorkbenchDto prevReport = existingDetail != null ? existingDetail.tailorReport() : null;
+        ResumeModels.ResumeTailorWorkbenchDto pending = existingDetail != null ? existingDetail.resume().getPendingCandidate() : null;
+        ResumeModels.ResumeTailorWorkbenchDto prevReport = pending != null ? pending
+                : existingDetail != null ? existingDetail.tailorReport() : null;
 
         // 母版绑定保护（Fail-Closed）：
         // 1. 显式指定 parent_resume_id 时严格校验存在且为有效母版（禁止自身引用或定制版作为母版）；
@@ -1312,7 +1314,9 @@ public class ZeQiToolFacade {
         String prevReportGreeting = prevReport != null ? safe(prevReport.getTailoredGreeting()) : "";
         String prevReportSummary = prevReport != null ? safe(prevReport.getTailoredSummary()) : "";
         String preservedGreeting;
-        if (existingProfileManuallyEdited) {
+        if (pending != null) {
+            preservedGreeting = safe(pending.getTailoredGreeting());
+        } else if (existingProfileManuallyEdited) {
             preservedGreeting = existingSummaryField;
         } else if (!existingSummaryField.isEmpty()) {
             boolean summaryWasFallbackOnly = prevReportGreeting.isEmpty()
@@ -1343,6 +1347,9 @@ public class ZeQiToolFacade {
         String safeMarkdown;
         if (explicitMarkdown != null) {
             safeMarkdown = explicitMarkdown;
+        } else if (pending != null) {
+            safeMarkdown = safe(pending.getTailoredMarkdown());
+            allowBlankMarkdown = safeMarkdown.isEmpty();
         } else if (existingTextManuallyEdited) {
             safeMarkdown = existingDetail.draft() != null ? safe(existingDetail.draft().getStructuredMarkdown()) : "";
             allowBlankMarkdown = safeMarkdown.isEmpty();
@@ -1358,8 +1365,11 @@ public class ZeQiToolFacade {
                     : prevMarkdown;
         }
 
+        var evidence = "AI_OPTIMIZED".equals(parentDetail.resume().getGeneratedOrigin())
+                ? userResumeService.evidenceForScoring(resolvedParentId).resume() : parentDetail.resume();
         ResumeModels.ResumeTailorWorkbenchDto report = ResumeModels.ResumeTailorWorkbenchDto.builder()
                 .sourceResumeId(resolvedParentId)
+                .evidenceResumeId(evidence.getId()).evidenceResumeUpdatedAt(evidence.getUpdatedAt())
                 .sourceResumeTitle(parentDetail.resume().getTitle())
                 .sourceResumeUpdatedAt(parentDetail.resume().getUpdatedAt())
                 .targetPlatform(resolved.platform())
@@ -1391,7 +1401,7 @@ public class ZeQiToolFacade {
         // 与 ResumeTailorService.java:551 严格对齐：summaryText 优先存专属开场白；若用户主动清空则保持为空不再用摘要回填
         String greetingForSummaryField = !mergedGreeting.isEmpty()
                 ? mergedGreeting
-                : (existingProfileManuallyEdited ? "" : mergedSummary);
+                : (pending!=null || existingProfileManuallyEdited ? "" : mergedSummary);
         ResumeModels.SaveTailoredResumeRequest saveReq = ResumeModels.SaveTailoredResumeRequest.builder()
                 .title(suggestionTitle)
                 .targetPlatform(resolved.platform())
@@ -1406,7 +1416,6 @@ public class ZeQiToolFacade {
                 .expectedUpdatedAt(existingDetail != null && existingDetail.resume() != null
                         ? existingDetail.resume().getUpdatedAt() : null)
                 .rejectIfExisting(safeOverwriteId == null)
-                .preserveExistingMetadata(safeOverwriteId != null)
                 .allowBlankMarkdown(allowBlankMarkdown)
                 .tailorReport(report)
                 .build();
@@ -1420,6 +1429,7 @@ public class ZeQiToolFacade {
             out.put("savedResumeId", saved != null && saved.resume() != null ? saved.resume().getId() : null);
             out.put("parentResumeId", resolvedParentId);
             out.put("masterUntouched", true);
+            out.put("pendingApproval", true);
             out.put("title", anonymousResumeLabel(
                     saved != null && saved.resume() != null ? saved.resume().getId() : safeOverwriteId,
                     ResumeModels.KIND_TAILORED));
@@ -1427,8 +1437,8 @@ public class ZeQiToolFacade {
             out.put("keywordAlignmentCount", mergedAlignments.size());
             out.put("hasTailoredGreeting", !mergedGreeting.isEmpty());
             out.put("message", safeOverwriteId != null
-                    ? "已增量合并回写至择栖「简历中心 → AI 岗位优化建议」（保留未改动字段），可在桌面端核对勾选并复用开场白"
-                    : "已回写至择栖「简历中心 → AI 岗位优化建议」，可在桌面端核对勾选并在打招呼时复用开场白");
+                    ? "已合并到简历中心的候选稿，核对采纳后才能用于投递"
+                    : "已保存到简历中心的候选稿，请先核对采纳");
             return out;
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw e;

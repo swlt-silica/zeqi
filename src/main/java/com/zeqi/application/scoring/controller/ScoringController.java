@@ -11,6 +11,7 @@ import com.zeqi.application.scoring.dto.Phase3Models.ResumeTailorPackDto;
 import com.zeqi.application.scoring.dto.ScoringModels;
 import com.zeqi.application.scoring.dto.ScoringModels.PreferenceProfileDto;
 import com.zeqi.application.scoring.dto.ScoringModels.RecommendationPagedResult;
+import com.zeqi.application.scoring.platform.CanonicalJob;
 import com.zeqi.application.scoring.platform.PlatformCapabilities;
 import com.zeqi.application.scoring.platform.PlatformJobAdapter;
 import com.zeqi.application.scoring.platform.PlatformJobAdapterRegistry;
@@ -24,6 +25,7 @@ import com.zeqi.application.scoring.service.JobAnalysisQueueService;
 import com.zeqi.application.scoring.service.JobChangeLogService;
 import com.zeqi.application.scoring.service.JobFeedbackService;
 import com.zeqi.application.scoring.service.MarketInsightService;
+import com.zeqi.application.scoring.service.OverseasLocationCatalog;
 import com.zeqi.application.scoring.service.PreScreenScoringService;
 import com.zeqi.application.scoring.service.PreferenceProfileService;
 import com.zeqi.application.scoring.service.UserResumeService;
@@ -97,6 +99,9 @@ public class ScoringController {
 
     @Autowired(required = false)
     private com.zeqi.application.scoring.service.PendingQueueCountService pendingQueueCountService;
+
+    @Autowired(required = false)
+    private com.zeqi.application.scoring.service.StarredJobService starredJobService;
 
     @Autowired(required = false)
     private com.zeqi.application.scoring.service.OptionalPlatformVisibilityService optionalPlatformVisibilityService;
@@ -1687,11 +1692,15 @@ public class ScoringController {
             boolean force = body != null && Boolean.TRUE.equals(body.get("force"));
             Long resumeId = body != null && body.get("resumeId") instanceof Number n ? n.longValue() : null;
             Long trackId = body != null && body.get("trackId") instanceof Number n && n.longValue() > 0 ? n.longValue() : null;
-            ResumeTailorPackDto pack = aiDeepAnalysisService.generateResumeTailorForJob(platform, id, force, resumeId, trackId);
+            var expected = UserResumeService.parseExpectedVersion(body==null ? null : body.get("expectedUpdatedAt"));
+            ResumeTailorPackDto pack = aiDeepAnalysisService.generateResumeTailorForJob(platform,id,force,resumeId,trackId,
+                    expected,true);
             resp.put("success", true);
             resp.put("resumeTailor", pack);
-            resp.put("message", "已生成简历微调草稿，投递前请对照原简历复核");
+            resp.put("message", "已生成候选稿，请到简历中心核对采纳");
             return ResponseEntity.ok(resp);
+        } catch (com.zeqi.application.scoring.service.ResumeVersionConflictException e) {
+            return ResponseEntity.status(409).body(Map.of("success", false, "code", "TAILOR_VERSION_CONFLICT", "message", e.getMessage()));
         } catch (IllegalArgumentException | IllegalStateException e) {
             resp.put("success", false);
             resp.put("message", e.getMessage());
@@ -1812,6 +1821,52 @@ public class ScoringController {
                 if (industry == null || industry.isBlank()) industry = canonical.getIndustry();
                 if (cityHint == null || cityHint.isBlank()) cityHint = canonical.getLocation();
             }
+        } else if ((normalizedPlatform == null || normalizedPlatform.isBlank())
+                && jobId == null
+                && (companyNumber == null || companyNumber.isBlank())
+                && (jobKey == null || jobKey.isBlank())
+                && (jobUrl == null || jobUrl.isBlank())
+                && companyName != null && !companyName.isBlank()
+                && adapterRegistry != null) {
+            // 独立「查一家公司」快捷入口：若本机智联库中恰有唯一无歧义企业编号的同公司岗位，自动补齐名片线索（0-Key 直拉智联名片与职Q面经）
+            PlatformJobAdapter zhilianAdapter = adapterRegistry.find(ScoringModels.PLATFORM_ZHILIAN).orElse(null);
+            if (zhilianAdapter != null) {
+                String targetEntity = CompanyResearchService.canonicalEntityNameForCacheShare(companyName);
+                String targetCity = GeoLocationService.extractCity(cityHint, null).toLowerCase(Locale.ROOT);
+                String targetIndustry = CompanyResearchService.normalizeCompanyName(industry).toLowerCase(Locale.ROOT);
+                if (targetEntity.length() >= 2) {
+                    List<CanonicalJob> zJobs = zhilianAdapter.listAllJobs();
+                    Map<String, CanonicalJob> matchedByCz = new LinkedHashMap<>();
+                    if (zJobs != null) {
+                        for (var zj : zJobs) {
+                            if (zj == null || zj.getCompanyName() == null) continue;
+                            if (!targetEntity.equals(CompanyResearchService.canonicalEntityNameForCacheShare(zj.getCompanyName()))) continue;
+                            if (!targetCity.isEmpty()) {
+                                String jobCity = GeoLocationService.extractCity(zj.getLocation(), null).toLowerCase(Locale.ROOT);
+                                if (!jobCity.isEmpty() && !targetCity.equals(jobCity)) continue;
+                            }
+                            if (!targetIndustry.isEmpty()) {
+                                String jobIndustry = CompanyResearchService.normalizeCompanyName(zj.getIndustry()).toLowerCase(Locale.ROOT);
+                                if (!jobIndustry.isEmpty() && !targetIndustry.equals(jobIndustry)) continue;
+                            }
+                            List<String> cands = com.zeqi.application.scoring.service.ZhilianCompanyCardFetcher.candidateCompanyNumbers(
+                                    zj.getCompanyNumber(), zj.getJobKey(), zj.getJobUrl());
+                            if (!cands.isEmpty()) {
+                                matchedByCz.putIfAbsent(cands.getFirst(), zj);
+                                if (matchedByCz.size() > 1) break;
+                            }
+                        }
+                    }
+                    if (matchedByCz.size() == 1) {
+                        var onlyEntry = matchedByCz.entrySet().iterator().next();
+                        var matchedJob = onlyEntry.getValue();
+                        normalizedPlatform = ScoringModels.PLATFORM_ZHILIAN;
+                        companyNumber = onlyEntry.getKey();
+                        jobKey = matchedJob.getJobKey();
+                        jobUrl = matchedJob.getJobUrl();
+                    }
+                }
+            }
         }
         return new ResolvedCompanyResearchQuery(
                 companyName,
@@ -1819,6 +1874,203 @@ public class ScoringController {
                 cityHint,
                 new CompanyResearchService.PlatformCardHint(normalizedPlatform, companyNumber, jobKey, jobUrl)
         );
+    }
+
+    /** 兼容既有 2 参直接调用（默认保留模糊搜索）。 */
+    public ResponseEntity<Map<String, Object>> listRecentCompanyResearches(int limit, String companyName) {
+        return listRecentCompanyResearches(limit, companyName, false);
+    }
+
+    /**
+     * T-22 独立「查一家公司」：只读列出近期已背调或记录过人工备注的公司（可按 companyName 筛选本机已有记录，0-Key、零写库；
+     * exactEntity=true 时仅返回同主体规范名的其他城市/行业变体，避免近似别家公司混入）
+     */
+    @GetMapping("/company-research/recent")
+    public ResponseEntity<Map<String, Object>> listRecentCompanyResearches(
+            @RequestParam(required = false, defaultValue = "16") int limit,
+            @RequestParam(required = false) String companyName,
+            @RequestParam(required = false, defaultValue = "false") boolean exactEntity
+    ) {
+        Map<String, Object> resp = new LinkedHashMap<>();
+        List<CompanyResearchService.RecentCompanyResearchItem> items =
+                companyResearchService.listRecentCompanyResearches(limit, companyName, exactEntity);
+        resp.put("success", true);
+        resp.put("items", items);
+        resp.put("total", items.size());
+        return ResponseEntity.ok(resp);
+    }
+
+    /**
+     * T-22 独立「查一家公司」：只读聚合本机 7 平台同社历史岗位（零网络、不污染探索历史），用于展示本机在招/停招/已投足迹与一键开抽屉
+     */
+    @GetMapping("/company-research/local-jobs")
+    public ResponseEntity<Map<String, Object>> listLocalCompanyJobs(
+            @RequestParam(required = false) String companyName,
+            @RequestParam(required = false) String cityHint
+    ) {
+        Map<String, Object> resp = new LinkedHashMap<>();
+        String normalized = CompanyResearchService.normalizeCompanyName(companyName);
+        if (normalized.isBlank()) {
+            resp.put("success", false);
+            resp.put("message", "请提供公司名称");
+            return ResponseEntity.badRequest().body(resp);
+        }
+        String targetEntity = CompanyResearchService.canonicalEntityNameForCacheShare(normalized);
+        String targetLower = normalized.toLowerCase(Locale.ROOT);
+        String targetCity = GeoLocationService.extractCity(cityHint, null).toLowerCase(Locale.ROOT);
+
+        List<Map<String, Object>> jobRows = new ArrayList<>();
+        List<Double> monthlyMedians = new ArrayList<>();
+        Set<String> cities = new LinkedHashSet<>();
+        Set<String> industries = new LinkedHashSet<>();
+        Map<String, Set<String>> industryCities = new LinkedHashMap<>();
+        Map<String, Integer> platformCounts = new LinkedHashMap<>();
+        int activeCount = 0;
+        int closedCount = 0;
+        int deliveredCount = 0;
+        int starredCount = 0;
+
+        if (adapterRegistry != null) {
+            for (String platform : ScoringModels.ALL_PLATFORMS) {
+                PlatformJobAdapter adapter = adapterRegistry.find(platform).orElse(null);
+                if (adapter == null) continue;
+                List<CanonicalJob> rawJobs = adapter.listAllJobs();
+                if (rawJobs == null || rawJobs.isEmpty()) continue;
+                // 逐平台按 jobKey 去重保留最新观测行，防止同一岗位历史记录被重复计入总数、星标与薪资统计
+                List<CanonicalJob> jobs = CanonicalJob.deduplicateByJobKey(
+                        rawJobs,
+                        j -> {
+                            if (j.getJobKey() != null && !j.getJobKey().isBlank()) return j.getJobKey();
+                            return j.getId() != null ? ("row:" + j.getId()) : "";
+                        },
+                        j -> CanonicalJob.latestObservation(j.getLastSeenAt(), j.getFirstSeenAt(), j.getCreatedAt()),
+                        CanonicalJob::getId
+                );
+                Map<String, java.time.LocalDateTime> starredMap = starredJobService != null
+                        ? starredJobService.loadStarredTimeMap(platform)
+                        : Map.of();
+                String platformLabel = ScoringModels.platformLabel(platform);
+
+                for (var cj : jobs) {
+                    if (cj == null || cj.getCompanyName() == null || cj.getCompanyName().isBlank()) continue;
+                    String jobCompanyNorm = CompanyResearchService.normalizeCompanyName(cj.getCompanyName());
+                    String jobEntity = CompanyResearchService.canonicalEntityNameForCacheShare(jobCompanyNorm);
+                    boolean nameMatched = (targetEntity.length() >= 2 && targetEntity.equals(jobEntity))
+                            || jobCompanyNorm.toLowerCase(Locale.ROOT).equals(targetLower);
+                    if (!nameMatched) continue;
+
+                    String jobCity = GeoLocationService.extractCity(cj.getLocation(), null);
+                    if (!targetCity.isEmpty() && !jobCity.isBlank() && !targetCity.equals(jobCity.toLowerCase(Locale.ROOT))) {
+                        continue;
+                    }
+
+                    String recStatus = cj.getRecruitmentStatus() != null ? cj.getRecruitmentStatus().trim() : "";
+                    var scoringView = cj.toScoringView();
+                    boolean closed = BossService.isObjectivePlatformClosed(scoringView)
+                            || BossService.isHardManualArchived(scoringView)
+                            || recStatus.contains("停招")
+                            || recStatus.contains("截止");
+                    boolean delivered = PlatformJobAdapter.isDeliveredStatus(cj.getDeliveryStatus());
+                    boolean starred = cj.getJobKey() != null && starredMap.containsKey(cj.getJobKey());
+
+                    if (closed) closedCount++; else activeCount++;
+                    if (delivered) deliveredCount++;
+                    if (starred) starredCount++;
+                    if (!jobCity.isBlank()) cities.add(jobCity);
+                    String trimmedIndustry = cj.getIndustry() != null ? cj.getIndustry().trim() : "";
+                    if (!trimmedIndustry.isEmpty()) {
+                        industries.add(trimmedIndustry);
+                        Set<String> indCitySet = industryCities.computeIfAbsent(trimmedIndustry, k -> new LinkedHashSet<>());
+                        if (!jobCity.isBlank()) {
+                            indCitySet.add(jobCity);
+                        }
+                    }
+                    platformCounts.merge(platformLabel, 1, Integer::sum);
+
+                    // 严格遵守海外/日薪隔离口径：仅将国内人民币月薪纳入挂牌月薪参考（排除外聘网及国内平台上的海外岗位）
+                    if (!ScoringModels.PLATFORM_WPIN.equals(platform)
+                            && !OverseasLocationCatalog.isOverseasLocation(cj.getLocation(), cj.getCompanyAddress())) {
+                        BossService.MonthlySalaryRange sal = BossService.parseMonthlySalaryRange(cj.getSalary());
+                        if (sal != null && sal.maxK() > 0) {
+                            monthlyMedians.add((sal.minK() + sal.maxK()) / 2.0);
+                        }
+                    }
+
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("platform", platform);
+                    row.put("platformLabel", platformLabel);
+                    row.put("id", cj.getId());
+                    row.put("jobKey", cj.getJobKey());
+                    row.put("companyName", cj.getCompanyName());
+                    row.put("jobName", cj.getJobName());
+                    row.put("salary", cj.getSalary());
+                    row.put("location", cj.getLocation());
+                    row.put("industry", cj.getIndustry());
+                    row.put("experience", cj.getExperience());
+                    row.put("degree", cj.getDegree());
+                    row.put("deliveryStatus", cj.getDeliveryStatus());
+                    row.put("observationStatus", cj.getObservationStatus());
+                    row.put("platformClosed", closed);
+                    row.put("starred", starred);
+                    row.put("lastSeenAt", cj.getLastSeenAt() != null ? cj.getLastSeenAt() : cj.getCreatedAt());
+                    jobRows.add(row);
+                }
+            }
+        }
+
+        // 排序：在招优先，其次已投，其次已星标，其次最新观测时间
+        jobRows.sort((a, b) -> {
+            boolean ca = Boolean.TRUE.equals(a.get("platformClosed"));
+            boolean cb = Boolean.TRUE.equals(b.get("platformClosed"));
+            if (ca != cb) return Boolean.compare(ca, cb);
+            boolean da = PlatformJobAdapter.isDeliveredStatus(
+                    a.get("deliveryStatus") != null ? a.get("deliveryStatus").toString() : null);
+            boolean db = PlatformJobAdapter.isDeliveredStatus(
+                    b.get("deliveryStatus") != null ? b.get("deliveryStatus").toString() : null);
+            if (da != db) return Boolean.compare(db, da);
+            boolean sa = Boolean.TRUE.equals(a.get("starred"));
+            boolean sb = Boolean.TRUE.equals(b.get("starred"));
+            if (sa != sb) return Boolean.compare(sb, sa);
+            String ta = a.get("lastSeenAt") != null ? a.get("lastSeenAt").toString() : "";
+            String tb = b.get("lastSeenAt") != null ? b.get("lastSeenAt").toString() : "";
+            return tb.compareTo(ta);
+        });
+
+        Double salaryMinK = null;
+        Double salaryMedianK = null;
+        Double salaryMaxK = null;
+        if (!monthlyMedians.isEmpty()) {
+            Collections.sort(monthlyMedians);
+            salaryMinK = Math.round(monthlyMedians.getFirst() * 10.0) / 10.0;
+            salaryMaxK = Math.round(monthlyMedians.getLast() * 10.0) / 10.0;
+            int mid = monthlyMedians.size() / 2;
+            double med = (monthlyMedians.size() % 2 == 1)
+                    ? monthlyMedians.get(mid)
+                    : (monthlyMedians.get(mid - 1) + monthlyMedians.get(mid)) / 2.0;
+            salaryMedianK = Math.round(med * 10.0) / 10.0;
+        }
+
+        Map<String, List<String>> industryCitiesOut = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> entry : industryCities.entrySet()) {
+            industryCitiesOut.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
+
+        resp.put("success", true);
+        resp.put("companyName", normalized);
+        resp.put("totalCount", jobRows.size());
+        resp.put("activeCount", activeCount);
+        resp.put("closedCount", closedCount);
+        resp.put("deliveredCount", deliveredCount);
+        resp.put("starredCount", starredCount);
+        resp.put("salaryMinK", salaryMinK);
+        resp.put("salaryMedianK", salaryMedianK);
+        resp.put("salaryMaxK", salaryMaxK);
+        resp.put("cities", new ArrayList<>(cities));
+        resp.put("industries", new ArrayList<>(industries));
+        resp.put("industryCities", industryCitiesOut);
+        resp.put("platformCounts", platformCounts);
+        resp.put("items", jobRows.size() > 30 ? new ArrayList<>(jobRows.subList(0, 30)) : jobRows);
+        return ResponseEntity.ok(resp);
     }
 
     /**

@@ -228,6 +228,21 @@ public class CompanyResearchService {
             boolean zhilianCardSupported
     ) {}
 
+    public record RecentCompanyResearchItem(
+            String companyName,
+            String industry,
+            String cityHint,
+            String researchKey,
+            int redFlagCount,
+            int highRiskCount,
+            boolean hasUserNotes,
+            String userNotesPreview,
+            boolean hasCachedResearch,
+            boolean cacheExpired,
+            LocalDateTime updatedAt,
+            LocalDateTime userNotesUpdatedAt
+    ) {}
+
     static String companyResearchKey(String name, String industry, String cityHint) {
         String company = normalizeCompanyName(name).toLowerCase(Locale.ROOT);
         if (company.isEmpty()) return "";
@@ -248,7 +263,7 @@ public class CompanyResearchService {
      * 跨平台公开背调共享专用的严格主体名标准化：
      * 保留括号内容与「集团」等主体区分，仅剥离公司法律形式后缀。
      */
-    static String canonicalEntityNameForCacheShare(String raw) {
+    public static String canonicalEntityNameForCacheShare(String raw) {
         if (raw == null || raw.isBlank()) return "";
         String s = normalizeCompanyName(raw).toLowerCase(Locale.ROOT)
                 .replace('(', '（').replace(')', '）')
@@ -1509,6 +1524,261 @@ public class CompanyResearchService {
                 Collections.emptyList(),
                 warnings, 0, cleanNotes
         );
+    }
+
+    /**
+     * 只读列出最近做过公开背调或记录过人工备注的公司（0-Key、零写库，供独立「查一家公司」快捷入口回看与匹配本机已有记录）。
+     * 默认保留模糊子串搜索能力（如输入「星河数科」命中「星河数科科技有限公司」）。
+     */
+    public List<RecentCompanyResearchItem> listRecentCompanyResearches(int limit, String companyNameFilter) {
+        return listRecentCompanyResearches(limit, companyNameFilter, false);
+    }
+
+    /**
+     * 只读列出近期背调或人工备注记录；{@code exactEntityOnly=true} 时仅按同主体规范名/精确名匹配，
+     * 供「该公司的其他城市/行业记录」分组使用，避免近似别家公司串入同主体标签。
+     */
+    public List<RecentCompanyResearchItem> listRecentCompanyResearches(
+            int limit,
+            String companyNameFilter,
+            boolean exactEntityOnly
+    ) {
+        if (cacheMapper == null) return List.of();
+        int cap = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 50));
+        List<CompanyResearchCacheEntity> allRows = cacheMapper.selectList(null);
+        if (allRows == null || allRows.isEmpty()) return List.of();
+
+        String normalizedFilter = normalizeCompanyName(companyNameFilter).toLowerCase(Locale.ROOT);
+        String filterEntity = canonicalEntityNameForCacheShare(companyNameFilter);
+        LocalDateTime now = LocalDateTime.now();
+
+        List<RecentCompanyResearchItem> out = new ArrayList<>();
+        for (CompanyResearchCacheEntity row : allRows) {
+            if (row == null || row.getCompanyName() == null || row.getCompanyName().isBlank()) continue;
+            if (!normalizedFilter.isEmpty()) {
+                String rowNameLower = normalizeCompanyName(row.getCompanyName()).toLowerCase(Locale.ROOT);
+                String rowEntity = canonicalEntityNameForCacheShare(row.getCompanyName());
+                boolean sameEntity = (!filterEntity.isEmpty() && filterEntity.equals(rowEntity))
+                        || rowNameLower.equals(normalizedFilter);
+                boolean matched = exactEntityOnly
+                        ? sameEntity
+                        : (sameEntity || rowNameLower.contains(normalizedFilter) || normalizedFilter.contains(rowNameLower));
+                if (!matched) continue;
+            }
+            ParsedCacheSummary parsed = summarizeCacheRow(row, now);
+            String notes = row.getUserNotes() != null ? row.getUserNotes().trim() : "";
+            boolean hasNotes = !notes.isEmpty();
+            if (!parsed.hasCachedResearch() && !hasNotes) continue;
+
+            out.add(new RecentCompanyResearchItem(
+                    row.getCompanyName(),
+                    row.getIndustry() != null ? row.getIndustry() : "",
+                    row.getCityHint() != null ? row.getCityHint() : "",
+                    row.getResearchKey() != null ? row.getResearchKey() : "",
+                    parsed.redFlagCount(),
+                    parsed.highRiskCount(),
+                    hasNotes,
+                    hasNotes ? formatSingleLinePreview(notes, 60) : null,
+                    parsed.hasCachedResearch(),
+                    parsed.cacheExpired(),
+                    row.getUpdatedAt(),
+                    row.getUserNotesUpdatedAt()
+            ));
+        }
+
+        out.sort((a, b) -> {
+            LocalDateTime ta = latestTime(a.updatedAt(), a.userNotesUpdatedAt());
+            LocalDateTime tb = latestTime(b.updatedAt(), b.userNotesUpdatedAt());
+            if (ta == null && tb == null) return 0;
+            if (ta == null) return 1;
+            if (tb == null) return -1;
+            return tb.compareTo(ta);
+        });
+        return out.size() > cap ? new ArrayList<>(out.subList(0, cap)) : out;
+    }
+
+    /**
+     * 为当前页岗位列表批量回流公司背调预警与人工备注轻徽章（单次本地查表、零 N+1、不参与规则评分）：
+     * - 人工备注严格按精确主体键 (company, city, industry) 匹配，绝不跨主体/跨城/跨行业串漏；
+     * - 公开背调红牌复用与 {@link #getCachedCompanyResearch} 完全一致的精确键与无歧义跨平台共享口径；
+     * - 仅当存在背调预警或人工备注时挂载轻量 DTO，其余保持 null 零噪音。
+     */
+    public void attachResearchBadges(List<ScoringModels.RecommendationItemDto> items) {
+        if (cacheMapper == null || items == null || items.isEmpty()) return;
+        boolean hasAnyCompany = false;
+        for (ScoringModels.RecommendationItemDto item : items) {
+            if (item != null && item.getCompanyName() != null && !item.getCompanyName().isBlank()) {
+                hasAnyCompany = true;
+                break;
+            }
+        }
+        if (!hasAnyCompany) return;
+
+        List<CompanyResearchCacheEntity> allRows = cacheMapper.selectList(null);
+        if (allRows == null || allRows.isEmpty()) return;
+
+        LocalDateTime now = LocalDateTime.now();
+        Map<String, CompanyResearchCacheEntity> byResearchKey = new HashMap<>(allRows.size() * 2);
+        Map<String, List<CompanyResearchCacheEntity>> byEntityKey = new HashMap<>();
+        for (CompanyResearchCacheEntity row : allRows) {
+            if (row == null) continue;
+            if (row.getResearchKey() != null && !row.getResearchKey().isBlank()) {
+                byResearchKey.putIfAbsent(row.getResearchKey(), row);
+            }
+            String entityKey = canonicalEntityNameForCacheShare(row.getCompanyName());
+            if (entityKey.length() >= 2) {
+                byEntityKey.computeIfAbsent(entityKey, k -> new ArrayList<>()).add(row);
+            }
+        }
+
+        Map<String, ParsedCacheSummary> parsedCache = new HashMap<>();
+        for (ScoringModels.RecommendationItemDto item : items) {
+            if (item == null || item.getCompanyName() == null || item.getCompanyName().isBlank()) continue;
+            String normalizedName = normalizeCompanyName(item.getCompanyName());
+            if (normalizedName.isBlank()) continue;
+            String normalizedCity = GeoLocationService.extractCity(item.getLocation(), null);
+            String normalizedIndustry = item.getIndustry() != null ? item.getIndustry().trim() : "";
+            String exactKey = companyResearchKey(normalizedName, normalizedIndustry, normalizedCity);
+
+            CompanyResearchCacheEntity exactRow = byResearchKey.get(exactKey);
+            String exactNotes = exactRow != null && exactRow.getUserNotes() != null ? exactRow.getUserNotes().trim() : "";
+            boolean hasUserNotes = !exactNotes.isEmpty();
+
+            CompanyResearchCacheEntity evidenceRow = null;
+            if (exactRow != null && isUsablePublicRow(exactRow, now, parsedCache)) {
+                evidenceRow = exactRow;
+            } else {
+                String entityKey = canonicalEntityNameForCacheShare(normalizedName);
+                if (entityKey.length() >= 2) {
+                    List<CompanyResearchCacheEntity> bucket = byEntityKey.get(entityKey);
+                    if (bucket != null && !bucket.isEmpty()) {
+                        String reqIndustry = normalizeCompanyName(normalizedIndustry).toLowerCase(Locale.ROOT);
+                        String reqCity = normalizedCity.toLowerCase(Locale.ROOT);
+                        // 与详情页 findCrossPlatformFallbackCache 保持完全一致的优先级：先精确同名、再法定后缀别名，避免列表漏掉详情已展示的高危预警
+                        List<CompanyResearchCacheEntity> sameNameCompatible = new ArrayList<>();
+                        List<CompanyResearchCacheEntity> aliasCompatible = new ArrayList<>();
+                        for (CompanyResearchCacheEntity cand : bucket) {
+                            String candCity = GeoLocationService.extractCity(cand.getCityHint(), null).toLowerCase(Locale.ROOT);
+                            if (!reqCity.isEmpty() && !candCity.isEmpty() && !reqCity.equals(candCity)) continue;
+                            String candIndustry = normalizeCompanyName(cand.getIndustry()).toLowerCase(Locale.ROOT);
+                            if (!reqIndustry.isEmpty() && !candIndustry.isEmpty() && !reqIndustry.equals(candIndustry)) continue;
+                            if (!isUsablePublicRow(cand, now, parsedCache)) continue;
+                            if (normalizedName.equals(normalizeCompanyName(cand.getCompanyName()))) {
+                                sameNameCompatible.add(cand);
+                            } else {
+                                aliasCompatible.add(cand);
+                            }
+                        }
+                        if (sameNameCompatible.size() == 1) {
+                            evidenceRow = sameNameCompatible.getFirst();
+                        } else if (sameNameCompatible.isEmpty() && aliasCompatible.size() == 1) {
+                            evidenceRow = aliasCompatible.getFirst();
+                        }
+                    }
+                }
+                if (evidenceRow == null && exactRow != null) {
+                    evidenceRow = exactRow;
+                }
+            }
+
+            final CompanyResearchCacheEntity resolvedEvidenceRow = evidenceRow;
+            ParsedCacheSummary parsed = resolvedEvidenceRow != null
+                    ? parsedCache.computeIfAbsent(cacheRowMemoKey(resolvedEvidenceRow), k -> summarizeCacheRow(resolvedEvidenceRow, now))
+                    : ParsedCacheSummary.EMPTY;
+
+            if (parsed.redFlagCount() > 0 || hasUserNotes) {
+                item.setCompanyResearchBadge(ScoringModels.CompanyResearchBadgeDto.builder()
+                        .redFlagCount(parsed.redFlagCount())
+                        .highRiskCount(parsed.highRiskCount())
+                        .redFlagHighlights(parsed.redFlagHighlights())
+                        .hasUserNotes(hasUserNotes)
+                        .userNotesPreview(hasUserNotes ? formatSingleLinePreview(exactNotes, 60) : null)
+                        .hasCachedResearch(parsed.hasCachedResearch())
+                        .cacheExpired(parsed.cacheExpired())
+                        .build());
+            } else {
+                item.setCompanyResearchBadge(null);
+            }
+        }
+    }
+
+    private record ParsedCacheSummary(
+            boolean hasCachedResearch,
+            boolean usablePublic,
+            boolean cacheExpired,
+            int redFlagCount,
+            int highRiskCount,
+            List<String> redFlagHighlights
+    ) {
+        static final ParsedCacheSummary EMPTY = new ParsedCacheSummary(false, false, false, 0, 0, List.of());
+    }
+
+    private static String cacheRowMemoKey(CompanyResearchCacheEntity row) {
+        if (row.getId() != null) return "id:" + row.getId();
+        return "key:" + (row.getResearchKey() != null ? row.getResearchKey() : System.identityHashCode(row));
+    }
+
+    private boolean isUsablePublicRow(
+            CompanyResearchCacheEntity row,
+            LocalDateTime now,
+            Map<String, ParsedCacheSummary> memo
+    ) {
+        if (row == null) return false;
+        return memo.computeIfAbsent(cacheRowMemoKey(row), k -> summarizeCacheRow(row, now)).usablePublic();
+    }
+
+    private ParsedCacheSummary summarizeCacheRow(CompanyResearchCacheEntity row, LocalDateTime now) {
+        if (row == null) return ParsedCacheSummary.EMPTY;
+        CompanySnapshotDto snapshot = parseSnapshot(row.getSnapshotJson());
+        List<EvidenceItemDto> evidences = parseEvidences(row.getEvidencesJson());
+        List<RedFlagDto> redFlags = parseRedFlags(row.getRedFlagsJson());
+        if (snapshot != null && WebSearchService.PROVIDER_LLM_NATIVE.equals(snapshot.getSearchProvider())) {
+            revalidateNativeCitations(evidences, redFlags, normalizeCompanyName(row.getCompanyName()));
+        }
+        boolean hasCached = snapshot != null
+                && (!evidences.isEmpty() || snapshot.isWebSearchEnabled() || snapshot.getPlatformCard() != null);
+        if (!hasCached) {
+            return ParsedCacheSummary.EMPTY;
+        }
+        boolean unexpired = row.getExpiresAt() != null && row.getExpiresAt().isAfter(now);
+        boolean usablePublic = unexpired && !evidences.isEmpty()
+                && (snapshot.isWebSearchEnabled() || snapshot.getPlatformCard() != null);
+        int highCount = 0;
+        List<String> highlights = new ArrayList<>();
+        for (RedFlagDto rf : redFlags) {
+            if (rf == null) continue;
+            if ("HIGH".equalsIgnoreCase(rf.getSeverity())) {
+                highCount++;
+            }
+            if (highlights.size() < 2) {
+                String label = rf.getTitle() != null && !rf.getTitle().isBlank()
+                        ? rf.getTitle().trim()
+                        : (rf.getDetail() != null ? rf.getDetail().trim() : "");
+                if (!label.isBlank()) {
+                    highlights.add(formatSingleLinePreview(label, 48));
+                }
+            }
+        }
+        return new ParsedCacheSummary(
+                true,
+                usablePublic,
+                !unexpired,
+                redFlags.size(),
+                highCount,
+                highlights.isEmpty() ? List.of() : List.copyOf(highlights)
+        );
+    }
+
+    private static LocalDateTime latestTime(LocalDateTime a, LocalDateTime b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.isAfter(b) ? a : b;
+    }
+
+    private static String formatSingleLinePreview(String raw, int maxLen) {
+        if (raw == null) return "";
+        String cleaned = raw.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s{2,}", " ").trim();
+        return cleaned.length() <= maxLen ? cleaned : cleaned.substring(0, maxLen) + "…";
     }
 
     public static String normalizeCompanyName(String raw) {

@@ -106,7 +106,7 @@ public class ResumeParserService {
                - userDegree 只能是以下 5 个值之一：""、"大专"、"本科"、"硕士"、"博士"（取最高实际学历；未提及填空字符串 ""）。
                - suggestedTargetLevels 数组元素只能从以下 5 个枚举中挑选：["JUNIOR", "MID", "SENIOR", "STAFF_EXPERT", "MANAGER"]。
             4. 跨行业普适：简历可能来自互联网、软件、产品、运营、设计、财务、人力、制造、教育、医疗、应届毕业生等任意行业，请忠实保留其所属行业的专业术语与技能词。
-            5. structuredMarkdown 要求：按「## 个人概要 / ## 核心技能 / ## 工作经历 / ## 核心项目 / ## 教育背景」规整为清晰的脱敏 Markdown（跳过空模块），修复 PDF 双栏提取可能带来的局部错行，保留真实量化指标，总字数不超过 5200 字。
+            5. structuredMarkdown 要求：按「## 个人概要 / ## 核心技能 / ## 工作经历 / ## 核心项目 / ## 教育背景」规整为清晰的脱敏 Markdown（跳过空模块），务必完整保留全部真实工作经历（公司、职位、时间段与核心职责）与教育背景，修复 PDF 双栏提取可能带来的局部错行，保留真实量化指标，总字数不超过 5200 字。
             6. summaryText 要求：提炼 180~320 字高密度第一人称求职亮点摘要（仅基于简历事实、不含任何联系方式与姓名）。
             7. 仅输出纯 JSON 对象，不要包含 Markdown 代码块之外的解释文字。
             """;
@@ -327,10 +327,9 @@ public class ResumeParserService {
      * Level 1：0-Key 本地规则兜底解析引擎。
      */
     public ParseResult parseWithLocalRules(String sanitizedText, String warningMessage) {
-        String cleanMarkdown = truncate(
-                ResumeSanitizer.sanitizeForExternalAi(sanitizedText),
-                ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN
-        ).trim();
+        String fullSanitizedMd = ResumeSanitizer.sanitizeForExternalAi(sanitizedText).trim();
+        boolean markdownTruncated = fullSanitizedMd.length() > ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN;
+        String cleanMarkdown = truncate(fullSanitizedMd, ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN).trim();
 
         String degree = extractDegreeLocal(sanitizedText);
         Integer years = extractYearsLocal(sanitizedText);
@@ -370,6 +369,11 @@ public class ResumeParserService {
         List<String> warnings = new ArrayList<>();
         if (isNonBlank(warningMessage)) {
             warnings.add(warningMessage);
+        }
+        if (markdownTruncated) {
+            warnings.add("简历正文共 " + fullSanitizedMd.length() + " 字，超出 "
+                    + ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN + " 字上限，解析正文仅保留前 "
+                    + ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN + " 字；请先精简过长描述，避免末尾经历缺失。");
         }
         return new ParseResult(ResumeModels.PARSE_LOCAL_RULE, null, draft, warnings, false);
     }
@@ -715,13 +719,29 @@ public class ResumeParserService {
         if (out.size() >= 12 || !isNonBlank(rawHeader)) return;
         String header = rawHeader.trim();
         String period = "";
+        String parenRole = "";
         Matcher pm = PERIOD_IN_PARENS_PATTERN.matcher(header);
         if (pm.find()) {
             period = pm.group(1).trim();
             header = (header.substring(0, pm.start()) + header.substring(pm.end())).trim();
+        } else {
+            // 兼容择栖自有「名称（角色 · 2023.01 - 至今）」括号内同时带角色与时间的格式
+            Matcher parenAny = Pattern.compile("[（(]([^（）()]{2,80})[）)]").matcher(header);
+            while (parenAny.find()) {
+                String inner = parenAny.group(1).trim();
+                Matcher dm = WORK_DATE_RANGE.matcher(inner);
+                if (dm.find()) {
+                    period = dm.group().trim();
+                    String leftover = (inner.substring(0, dm.start()) + " " + inner.substring(dm.end()))
+                            .replaceAll("^[·•|｜/／\\-—–\\s]+|[·•|｜/／\\-—–\\s]+$", "").trim();
+                    if (!leftover.isEmpty()) parenRole = leftover;
+                    header = (header.substring(0, parenAny.start()) + " " + header.substring(parenAny.end())).trim();
+                    break;
+                }
+            }
         }
-        // 拆分 “公司/项目名 · 角色 · 部门” 结构
-        String[] parts = header.split("\\s*[·•|｜]\\s*");
+        // 拆分 “公司/项目名 · 角色 · 部门” 或 “公司 - 角色” 结构
+        String[] parts = header.split("\\s*(?:[·•|｜]|\\s+[-—–]\\s+)\\s*");
         String name = "";
         String role = "";
         if (parts.length >= 2) {
@@ -729,6 +749,9 @@ public class ResumeParserService {
             role = parts[1].trim();
         } else {
             name = header;
+        }
+        if (role.isBlank() && !parenRole.isBlank()) {
+            role = parenRole;
         }
         name = ResumeSanitizer.sanitizeField(name);
         role = sanitizeProjectRole(ResumeSanitizer.sanitizeField(role));
@@ -741,18 +764,22 @@ public class ResumeParserService {
         for (String line : bodyLines) {
             String clean = line.replaceFirst("^[-*•·]\\s*", "").trim();
             if (clean.isEmpty()) continue;
-            if (clean.startsWith("技能标签：") || clean.startsWith("技能标签:")) {
-                String tagVal = clean.substring(clean.indexOf('：') >= 0 ? clean.indexOf('：') + 1 : clean.indexOf(':') + 1).trim();
+            String unbold = clean.replace("**", "").trim();
+            if (unbold.startsWith("技能标签：") || unbold.startsWith("技能标签:")
+                    || unbold.startsWith("关键词：") || unbold.startsWith("关键词:")
+                    || unbold.startsWith("涉及技能/工具：") || unbold.startsWith("涉及技能/工具:")) {
+                int colonIdx = unbold.indexOf('：') >= 0 ? unbold.indexOf('：') : unbold.indexOf(':');
+                String tagVal = colonIdx >= 0 ? unbold.substring(colonIdx + 1).trim() : "";
                 for (String t : tagVal.split("[、,，/]+")) {
                     if (isNonBlank(t)) explicitSkills.add(t.trim());
                 }
                 continue;
             }
-            if (clean.startsWith("行业与岗位属性：") || clean.startsWith("行业与岗位属性:")) {
+            if (unbold.startsWith("行业与岗位属性：") || unbold.startsWith("行业与岗位属性:")) {
                 continue;
             }
             skillScanBuf.append(clean).append(' ');
-            if (highlights.size() < 6) {
+            if (highlights.size() < 12) {
                 highlights.add(truncate(ResumeSanitizer.sanitizeField(clean), 260));
             }
         }

@@ -20,7 +20,7 @@ public interface UserResumeMapper extends BaseMapper<UserResumeEntity> {
 
     @Select("""
             SELECT EXISTS (SELECT 1 FROM resume_tailor_dismissal
-                WHERE platform = #{platform} AND job_id = #{jobId} AND target_track_id IS #{trackId,jdbcType=BIGINT})
+                WHERE coalesce(nullif(lower(trim(platform)),''),'boss') = #{platform} AND job_id = #{jobId} AND target_track_id IS #{trackId,jdbcType=BIGINT})
             """)
     boolean isTailorDismissed(@Param("platform") String platform, @Param("jobId") Long jobId, @Param("trackId") Long trackId);
 }

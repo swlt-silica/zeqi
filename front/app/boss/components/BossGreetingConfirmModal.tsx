@@ -28,6 +28,8 @@ interface ModalResumeOption {
   title: string
   fileName: string
   imagePredatesSuggestion?: boolean
+  hasAccepted?: boolean
+  defaultForJob?: boolean
   resumeKind?: string
   targetPlatform?: string | null
   targetJobId?: number | null
@@ -164,7 +166,7 @@ export default function BossGreetingConfirmModal({
         setResumes(serverResumes)
 
         setResumePreview(resolved)
-        setSendImgResume(Boolean(resolved?.hasImage) && Number(cfg.sendImgResume ?? 0) === 1)
+        setSendImgResume(Boolean(resolved?.hasImage) && !resolved?.imagePredatesSuggestion && Number(cfg.sendImgResume ?? 0) === 1)
         if (!resolved) setSendError("暂时无法预览自动匹配的简历，请重试。")
         setAllowRepeatChat(Number(cfg.allowRepeatChat ?? 0) === 1)
 
@@ -288,7 +290,7 @@ export default function BossGreetingConfirmModal({
       const preview = await fetchBossResumePreview({ jobId: job.id, resumeId, trackId })
       if (!isCurrent()) return
       setResumePreview(preview)
-      if (!preview.hasImage) setSendImgResume(false)
+      if (!preview.hasImage || preview.imagePredatesSuggestion) setSendImgResume(false)
     } catch (e) {
       if (isCurrent()) setSendError(e instanceof Error ? e.message : "简历预览失败")
     } finally {
@@ -397,6 +399,7 @@ export default function BossGreetingConfirmModal({
     .filter(
       (r) =>
         (r.resumeKind || "MASTER").toUpperCase() === "TAILORED" &&
+        r.hasAccepted !== false && r.defaultForJob !== false &&
         (r.targetPlatform || "").trim().toLowerCase() === "boss" &&
         r.targetJobId != null &&
         Number(r.targetJobId) === Number(job.id)
@@ -683,8 +686,8 @@ export default function BossGreetingConfirmModal({
                 {loadingDraft || previewLoading ? "正在匹配简历…" : resumeImgExists ? "已配置图片" : resumePreview ? "未配置图片" : "预览不可用"}
               </span>
             </label>
-            {resumeImgExists && imageVersion?.imagePredatesSuggestion && (
-              <p className="text-[11px] text-amber-800 dark:text-amber-300">建议已更新，若已修改简历请重新上传定稿图。</p>
+            {resumeImgExists && (resumePreview?.imagePredatesSuggestion || imageVersion?.imagePredatesSuggestion) && (
+              <p className="text-[11px] text-amber-800 dark:text-amber-300">当前图片来自旧版或母版，请核对图片后再决定是否发送。</p>
             )}
             {!loadingDraft && !previewLoading && !resumePreview && (
               <Button type="button" variant="outline" size="sm" onClick={() => void selectResume(selectedResumeId)}>

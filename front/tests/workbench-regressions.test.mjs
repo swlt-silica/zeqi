@@ -6,7 +6,10 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const chromiumPath = process.env.ZEQI_TEST_CHROMIUM
-const staticRoot = fileURLToPath(new URL('../../src/main/resources/dist', import.meta.url))
+// 也可直接验证本次静态导出，不必覆盖后端已嵌入的构建。
+const staticRoot = process.env.ZEQI_TEST_STATIC_ROOT
+  ? path.resolve(process.env.ZEQI_TEST_STATIC_ROOT)
+  : fileURLToPath(new URL('../../src/main/resources/dist', import.meta.url))
 const origin = 'http://zeqi.test'
 
 // Requires a copied frontend build and the existing Gradle Patchright driver.
@@ -174,6 +177,94 @@ describe('Workbench regressions in the embedded frontend', {
     assert.equal(await page.getByRole('dialog', { name: '画布 B' }).isVisible(), true)
   })
 
+  function careerWorkspace() {
+    const profile = {
+      stageSummary: '门店运营', skillAssets: { strengths: '沟通', gaps: '' },
+      targetDirections: [{ name: 'HR', priority: 'PRIMARY', preferredJobNatures: ['SOCIAL'] }],
+      marketAnchor: [{ unit: 'MONTHLY_K', min: 8, max: 12 }], actionRoadmap: { nearTerm: '', longTerm: '' },
+    }
+    const current = { profile, version: 2, changeSummary: '更新方向', linkedTrackIds: [], lockedSections: [], updatedAt: '2026-12-22T10:00:00' }
+    return {
+      revision: 2, current, observedAt: '2026-12-22T11:00:00', tracks: [{ id: 2, name: 'hr' }], masters: [],
+      history: [{ ...current, version: 1, changeSummary: '旧版摘要' }],
+      snapshots: [{ id: 'point', summary: '保存的快照', itemCount: 1, createdAt: '2026-12-21T12:00:00' }],
+      entries: [{
+        id: 'store', title: '店长经历', category: 'CAREER_FACT', content: '排班', status: 'ACTIVE',
+        trackId: 99, locked: false, needsRecheck: true, updatedAt: current.updatedAt, ttlTier: 'PERMANENT',
+        factMeta: { factOrigin: 'USER_MANUAL', reuseScope: 'TRACK_ONLY', experienceAnchor: '门店' },
+      }],
+    }
+  }
+
+  test('M1 职业档案恢复默认取消、历史摘要和薪资隐私，以及编辑失败后取消', async t => {
+    const data = careerWorkspace()
+    const page = await openPage(t, '/assistant', path => {
+      if (path === '/api/career') return data
+      if (path === '/api/career/dossier') return { __raw: true, response: { status: 400, json: { message: '请核对薪资范围' } } }
+    })
+    const main = page.getByRole('main')
+    await main.getByRole('link', { name: '查看求职岗位' }).waitFor()
+    assert.equal(await main.getByRole('button', { name: '创建求职岗位' }).count(), 0)
+    await main.getByRole('button', { name: '历史版本' }).click()
+    await main.locator('summary').click()
+    await main.getByRole('button', { name: '恢复此版' }).click()
+    await page.getByRole('button', { name: '取消', exact: true }).and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('Enter')
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    await page.keyboard.press('Alt+p')
+    await page.locator('html.privacy-mode').waitFor()
+    assert.equal(await main.getByText('旧版摘要').evaluate(el => el.classList.contains('privacy-mask')), true)
+    await main.getByRole('button', { name: '编辑档案' }).click()
+    const dialog = page.getByRole('dialog')
+    assert.equal(await dialog.locator('input[type=number].privacy-mask-strong').count(), 4)
+    await dialog.getByRole('button', { name: '保存档案' }).click()
+    await dialog.getByText('请核对薪资范围').waitFor()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    assert.equal(await main.getByText('请核对薪资范围').count(), 0)
+  })
+
+  test('M1 职业素材刷新跟随母版、移除方向后重选、恢复快照提示覆盖范围', async t => {
+    const data = careerWorkspace()
+    const calls = []
+    const page = await openPage(t, '/assistant?tab=memory', (path, req) => {
+      if (path === '/api/career') return data
+      if (req.method() === 'GET' || !path.startsWith('/api/career/')) return
+      calls.push(path)
+      if (path === '/api/career/memory/store') {
+        return { __raw: true, response: { status: 400, json: { message: '请核对经历' } } }
+      }
+      data.masters = [{ id: data.masters.length ? 12 : 11, title: '当前母版' }]
+      data.revision++
+      return { added: 0 }
+    })
+    const main = page.getByRole('main')
+    const button = name => main.getByRole('button', { name })
+    await button('编辑记录').click()
+    const editor = page.getByRole('dialog')
+    const track = editor.getByRole('combobox', { name: '指定求职方向' })
+    assert.equal(await track.inputValue(), '')
+    assert.equal(await editor.getByRole('button', { name: '确认保存' }).isDisabled(), true)
+    await track.selectOption('2')
+    await editor.getByRole('button', { name: '确认保存' }).click()
+    await editor.getByText('请核对经历').waitFor()
+    await editor.getByRole('button', { name: '取消' }).click()
+    assert.equal(await main.getByText('请核对经历').count(), 0)
+    await button('锁定记录').click()
+    await button('本地整理').click()
+    await page.getByRole('combobox', {name:'待整理的母版'}).locator('option[value="12"]').waitFor({state:'attached'})
+    await button('本地整理').click()
+    await button('时光机快照').click()
+    await button('恢复').click()
+    await page.getByText(/快照之后还有改动/).waitFor()
+    await page.getByRole('button', {name:'取消', exact:true}).and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('Enter')
+    await page.getByRole('dialog').waitFor({state:'hidden'})
+    assert.deepEqual(calls, ['/api/career/memory/store','/api/career/memory/store/lock','/api/career/extract/11','/api/career/extract/12'])
+    await page.keyboard.press('Alt+p')
+    await page.locator('html.privacy-mode').waitFor()
+    assert.equal(await main.getByText('保存的快照').evaluate(el => el.classList.contains('privacy-mask')), true)
+  })
+
   test('both 0-Key resume actions explicitly disable AI', async (t) => {
     const page = await openPage(t, '/resumes', resumeApi(false))
     await page.getByRole('tab', { name: '在线体检与首屏优化' }).click()
@@ -189,6 +280,191 @@ describe('Workbench regressions in the embedded frontend', {
       page.getByRole('button', { name: '诊断并生成个人优势（0-Key）', exact: true }).click(),
     ])
     assert.equal(advantage.postDataJSON().useAi, false)
+  })
+
+  test('M2 手改保存后退出编辑，保留其他追问输入，职业资料冲突刷新后可重试', async t => {
+    const draft = {
+      sourceResumeId:1, baseMarkdown:'原稿', tailoredMarkdown:'门店带教', tailoredGreeting:'您好',
+      careerRevision:7, changeSummary:'突出培训经验', followUpQuestions:[
+        {id:'q1',question:'带教几人？',answer:'两名新人'},
+        {id:'q2',question:'怎么开展培训？'},
+        {id:'q3',question:'是否负责排班？'},
+      ],
+    }
+    const resume = {id:42,title:'门店运营',resumeKind:'TAILORED',tailorMode:'GENERAL',targetPlatform:'custom',
+      parentResumeId:1,hasAccepted:false,hasPendingCandidate:true,pendingCandidate:draft,updatedAt:'2026-12-23T10:12:00'}
+    const facts = []
+    let loads=0
+    const page = await openPage(t,'/resumes?resumeId=42&edit=1',(path,req)=>{
+      if (path==='/api/resumes') return {success:true,aiConfigured:true,resumes:[resume]}
+      if (path==='/api/tracks') return {success:true,tracks:++loads===1 ? [] : [{id:8,name:'零售方向'}]}
+      if (path==='/api/resumes/42') return {success:true,resume,draft:{structuredMarkdown:''}}
+      if (path==='/api/resumes/42/versions/edit') {
+        draft.tailoredMarkdown=req.postDataJSON().markdown
+        resume.updatedAt='2026-12-23T10:13:00'
+        return {success:true,detail:{resume}}
+      }
+      if (path==='/api/resumes/42/versions/fact') {
+        facts.push(req.postDataJSON())
+        draft.careerRevision++
+        if (facts.length===1) return {__raw:true,response:{status:409,json:{message:'职业资料已更新，请核对后重试'}}}
+        draft.followUpQuestions[0].savedFactId='saved'
+        resume.updatedAt='2026-12-23T10:14:00'
+        return {success:true,factId:'saved'}
+      }
+    })
+    const main=page.getByRole('main')
+    const editor=main.getByRole('textbox',{name:'简历正文'})
+    await editor.waitFor()
+    await main.getByRole('button',{name:'跳过',exact:true}).last().click()
+    const answer=main.getByRole('textbox',{name:'你的回答'})
+    await answer.fill('通过实操演示')
+    await main.getByRole('checkbox',{name:'同时保存到我的职业经历'}).check()
+    await main.getByRole('combobox',{name:'复用范围'}).selectOption('TRACK_ONLY')
+    const save=main.getByRole('button',{name:'确认保存经历'})
+    assert.equal(await save.isDisabled(),true)
+    await editor.fill('由我带教两名新人')
+    await main.getByRole('button',{name:'保存草稿'}).click()
+    await main.getByRole('button',{name:'编辑正文'}).waitFor()
+    assert.equal(await editor.count(),0)
+    assert.equal(await answer.inputValue(),'通过实操演示')
+    assert.equal(await main.getByText('是否负责排班？').count(),0)
+    await save.click()
+    await page.getByText('职业资料已更新，请核对后重试').waitFor()
+    await save.click()
+    await main.getByText('已保存至职业经历',{exact:true}).waitFor()
+    assert.deepEqual(facts.map(x=>[x.careerRevision,x.trackId,x.expectedUpdatedAt]),[
+      [7,8,'2026-12-23T10:13:00'],[8,8,'2026-12-23T10:13:00'],
+    ])
+    assert.equal(await answer.inputValue(),'通过实操演示')
+    assert.ok(await main.getByText('突出培训经验').first().evaluate(el=>el.classList.contains('privacy-mask')))
+  })
+
+  test('M2 新建窗口就地显示校验与版本冲突，保留输入，关闭后清除旧错误', async t => {
+    const master={id:1,title:'测试母版',resumeKind:'MASTER',active:true,fileExt:'md'}
+    const resume={id:42,title:'零售优化',resumeKind:'TAILORED',targetPlatform:'custom',parentResumeId:1,
+      tailorMode:'GENERAL',targetJobStatusBucket:'GENERAL',targetJobStatusLabel:'通用优化',hasAccepted:true}
+    const page=await openPage(t,'/resumes?tab=tailored',(path)=>{
+      if (path==='/api/resumes') return {success:true,aiConfigured:true,activeResumeId:1,resumes:[master,resume]}
+      if (path==='/api/resumes/1/tailor') return {__raw:true,response:{status:409,json:{message:'其他页面已保存新版本'}}}
+    })
+    const button=(root,name)=>root.getByRole('button',{name,exact:true})
+    await page.getByText('通用优化',{exact:true}).first().waitFor({state:'attached'})
+    const open=button(page,'新建简历优化')
+    const dialog=page.getByRole('dialog',{name:'生成 AI 简历优化方案'})
+    await button(dialog,'粘贴外部 JD').click()
+    const generate=async()=>{
+      await button(dialog,'生成简历优化').click()
+      await button(page,'确认生成').click()
+    }
+    await generate()
+    await dialog.getByText(/请粘贴至少 15 字/).waitFor()
+    const jd=dialog.locator('textarea').first()
+    await jd.fill('负责商超门店的现场陈列和库存管理，定期盘点及补货。')
+    await generate()
+    await dialog.getByText('其他页面已保存新版本').waitFor()
+    assert.match(await jd.inputValue(),/现场陈列/)
+    await button(dialog,'关闭弹窗').click()
+    await open.click()
+    await dialog.waitFor()
+    assert.equal(await dialog.getByRole('alert').count(),0)
+  })
+
+  test('M2 定稿正文有未保存修改时禁止更换、移除和生成图简', async t => {
+    const resume={id:42,title:'零售定稿',resumeKind:'TAILORED',targetPlatform:'custom',tailorMode:'TRACK',
+      parentResumeId:1,hasAccepted:true,hasImageResume:true,imageUrl:'/image.png',updatedAt:'2026-12-23T10:12:00'}
+    const page=await openPage(t,'/resumes?resumeId=42&edit=1',(path,req)=>{
+      if (path==='/api/resumes') return {success:true,resumes:[resume]}
+      if (path==='/api/resumes/42') return {success:true,resume,draft:{structuredMarkdown:'一份定稿'}}
+      if (path==='/api/resumes/42/content') {
+        resume.updatedAt='2026-12-23T10:13:00'
+        return {success:true,resume,draft:{structuredMarkdown:req.postDataJSON().structuredMarkdown}}
+      }
+    })
+    const main=page.getByRole('main')
+    await main.getByRole('textbox',{name:'简历正文'}).fill('保存前保留本地输入')
+    for (const name of ['替换图片','移除','按定制正文一键生成']) {
+      assert.equal(await main.getByRole('button',{name}).isDisabled(),true)
+    }
+    assert.equal(await main.getByText('外部网申指引').count(),0)
+    await main.getByText('方向优化',{exact:true}).first().waitFor()
+    await main.getByRole('button',{name:'保存定稿'}).click()
+    await main.getByRole('button',{name:'编辑正文'}).waitFor()
+    assert.equal(await main.getByRole('textbox',{name:'简历正文'}).count(),0)
+    await main.getByText('保存前保留本地输入',{exact:true}).first().waitFor()
+  })
+
+  test('M2 保存时切回列表，刷新卡片且不抢回详情', async t => {
+    let finish
+    const waitForSave=new Promise(resolve=>{ finish=resolve })
+    const resume={id:42,title:'旧标题',resumeKind:'TAILORED',tailorMode:'GENERAL',targetPlatform:'custom',
+      parentResumeId:1,hasAccepted:false,hasPendingCandidate:true,updatedAt:'2026-12-23T10:12:00',
+      pendingCandidate:{baseMarkdown:'原稿',tailoredMarkdown:'旧正文',sourceResumeId:1}}
+    const page=await openPage(t,'/resumes?resumeId=42&edit=1',async path=>{
+      if (path==='/api/resumes') return {success:true,resumes:[resume]}
+      if (path==='/api/resumes/42') return {success:true,resume,draft:{structuredMarkdown:''}}
+      if (path==='/api/resumes/42/versions/edit') {
+        await waitForSave
+        resume.title='刷新后标题'
+        resume.updatedAt='2026-12-23T10:13:00'
+        return {success:true,detail:{resume}}
+      }
+    })
+    const main=page.getByRole('main')
+    await main.getByRole('textbox',{name:'简历正文'}).fill('保留我的修改')
+    const started=page.waitForRequest(req=>req.url().endsWith('/42/versions/edit'))
+    await main.getByRole('button',{name:'保存草稿'}).click()
+    await started
+    await main.getByRole('button',{name:/全部优化稿/}).click()
+    await main.getByText('旧标题',{exact:true}).waitFor()
+    finish()
+    await main.getByText('刷新后标题',{exact:true}).waitFor()
+    assert.equal(await main.getByText('候选正文',{exact:true}).count(),0)
+    assert.equal(await main.getByText('外部 JD',{exact:true}).filter({visible:true}).count(),0)
+  })
+
+  test('M2 候选稿不进入投递，采纳带版本，冲突时保留本地编辑', async t => {
+    const draft = {
+      sourceResumeId: 1, baseMarkdown: '# 简历\n- 协助排班', tailoredMarkdown: '# 简历\n- 协助门店排班',
+      tailoredGreeting: '候选问候语', generationMode: 'LOCKED', changeSummary: '调整一段经历',
+      careerRevision: 7, keywordAlignments: [], followUpQuestions: [
+        { id: 'q1', question: '带教过几位同事？', reason: '确认带教范围', experienceAnchor: '门店' },
+      ],
+    }
+    const resume = {
+      id: 42, title: '运营候选稿', fileExt: 'md', resumeKind: 'TAILORED', targetPlatform: 'boss',
+      targetJobId: 3, targetTrackId: 1, parentResumeId: 1, hasAccepted: true,
+      updatedAt: '2026-12-23T10:12:00', pendingCandidate: draft, hasPendingCandidate: true,
+    }
+    const writes = []
+    const page = await openPage(t,'/resumes?resumeId=42', (path, req) => {
+      if (path==='/api/resumes') return {success:true,aiConfigured:true,resumes:[resume]}
+      if (path==='/api/resumes/42') return {success:true,resume,summaryText:'旧开场白',draft:{structuredMarkdown:'旧定稿'}}
+      if (path==='/api/resumes/42/versions/accept') {
+        writes.push(req.postDataJSON())
+        return {__raw:true,response:{status:409,json:{message:'请保留当前修改，刷新后再操作'}}}
+      }
+    })
+    const main=page.getByRole('main')
+    await main.getByText('协助门店排班',{exact:true}).first().waitFor()
+    assert.equal(await main.getByRole('button',{name:'立即去 Boss 打招呼'}).count(),0)
+    await main.getByRole('button',{name:'查看当前定稿'}).click()
+    await main.getByText('旧定稿',{exact:true}).waitFor()
+    await main.getByRole('button',{name:'查看候选稿'}).click()
+    await main.getByRole('button',{name:'跳过',exact:true}).click()
+    await main.getByRole('button',{name:'编辑正文'}).click()
+    const editor=main.getByRole('textbox',{name:'简历正文'})
+    await editor.fill('保留手改')
+    await main.getByRole('button',{name:'采纳为本岗定稿'}).click()
+    const dialog=page.getByRole('dialog',{name:'确认采纳新版？'})
+    await dialog.getByText('完整逐行对比').waitFor()
+    await dialog.getByRole('button',{name:'确认采纳新版'}).click()
+    await page.getByText('请保留当前修改，刷新后再操作').waitFor({state:'attached'})
+    await dialog.getByRole('alert').waitFor()
+    assert.equal(await dialog.isVisible(),true)
+    await dialog.getByRole('button',{name:'取消'}).click()
+    assert.equal(await editor.inputValue(),'保留手改')
+    assert.deepEqual(writes,[{markdown:'保留手改',greeting:'候选问候语',expectedUpdatedAt:resume.updatedAt}])
   })
 
   test('简历中心保留被拒绝的开场白，收到对应岗位的受理凭据后才关闭', async (t) => {
@@ -216,7 +492,7 @@ describe('Workbench regressions in the embedded frontend', {
         requestId: payload.requestId, jobId: 42, platform: 'boss', itemId: 'item-42', runId: 'run-42',
       } }
     })
-    await page.getByRole('tab', { name: /定制简历与打招呼/ }).click()
+    await page.getByRole('button', { name: '编辑正文' }).waitFor()
     await page.getByRole('button', { name: '立即去 Boss 打招呼' }).click()
     const modal = page.getByRole('dialog', { name: '发送打招呼前确认' })
     const confirm = modal.getByRole('button', { name: '确认并发送打招呼' })
@@ -423,6 +699,10 @@ describe('Workbench regressions in the embedded frontend', {
         if (url.pathname === '/api/resumes') {
           return route.fulfill({ json: { success: true, resumes: [], activeResumeId: null, aiConfigured: false } })
         }
+        // 外观与隐私页也加载备份概览，返回与实际接口一致的顶层列表。
+        if (url.pathname === '/api/backup/overview') {
+          return route.fulfill({ json: { success: true, recentRollbackBackups: [] } })
+        }
         return route.fulfill({ json: { success: true, data: {} } })
       }
       const name = url.pathname === '/' ? '/index.html'
@@ -591,6 +871,10 @@ describe('Workbench regressions in the embedded frontend', {
               },
             },
           })
+        }
+        // 外观与隐私页也加载备份概览，返回与实际接口一致的顶层列表。
+        if (url.pathname === '/api/backup/overview') {
+          return route.fulfill({ json: { success: true, recentRollbackBackups: [] } })
         }
         return route.fulfill({ json: { success: true, data: {} } })
       }

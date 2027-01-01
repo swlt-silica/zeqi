@@ -108,6 +108,16 @@ export type EvaluationSummary = {
   analyzedAt?: string
 }
 
+export type CompanyResearchBadge = {
+  redFlagCount: number
+  highRiskCount: number
+  redFlagHighlights?: string[]
+  hasUserNotes: boolean
+  userNotesPreview?: string | null
+  hasCachedResearch?: boolean
+  cacheExpired?: boolean
+}
+
 export type CrossPlatformJobRef = {
   platform: string
   platformLabel: string
@@ -198,6 +208,7 @@ export type BossJob = {
   companyNature?: string | null
   companyTier?: string | null
   riskFlags?: string[]
+  companyResearchBadge?: CompanyResearchBadge | null
 }
 
 export type UserPreferenceHint = {
@@ -419,6 +430,7 @@ export default function BossJobDetailDrawer({
   onReportNotice,
   onTrackerChanged,
   onCompanyNotesChanged,
+  onCompanyResearchRefreshed,
   onSoeJobsImported,
   onToggleStar,
   disableEnterAnimation,
@@ -457,6 +469,7 @@ export default function BossJobDetailDrawer({
   onReportNotice?: (notice: { success: boolean; text: string }) => void
   onTrackerChanged?: (jobId: number, next: ApplicationTracker | null) => void
   onCompanyNotesChanged?: (jobId: number, notes: SavedCompanyNotes) => void
+  onCompanyResearchRefreshed?: (jobId: number) => void
   onSoeJobsImported?: () => void
   onToggleStar?: (job: BossJob, nextStarred: boolean, explicitTrackId?: number | null) => void | Promise<void>
   disableEnterAnimation?: boolean
@@ -1733,6 +1746,7 @@ export default function BossJobDetailDrawer({
                       }
                     })
                   }
+                  onCompanyResearchRefreshed?.(targetJob.id)
                 }
               } catch {
                 onReportNotice?.({ success: false, text: "刷新公司背调失败，请检查后端连接" })
@@ -2058,6 +2072,7 @@ export default function BossJobDetailDrawer({
               onReportNotice={onReportNotice}
               onTrackerChanged={handleDrawerTrackerChanged}
               onCompanyNotesChanged={onCompanyNotesChanged}
+              onCompanyResearchRefreshed={onCompanyResearchRefreshed}
             />
           )}
 

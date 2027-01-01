@@ -39,11 +39,15 @@ const PLATFORM_LABELS: Record<string, string> = {
   wpin: '外聘网',
   gxrc: '广西人才网',
   custom: '外部 JD',
+  general: '通用优化',
+  track: '方向优化',
 }
 
 const KNOWN_BRAND_PLATFORMS = new Set(['boss', 'liepin', 'zhilian', '51job', 'job51', 'soe', 'wpin', 'gxrc'])
 
-function normalizeGalleryPlatform(raw?: string | null): string {
+function normalizeGalleryPlatform(resume: ResumeSummary): string {
+  if (resume.tailorMode==='GENERAL' || resume.tailorMode==='TRACK') return resume.tailorMode.toLowerCase()
+  const raw = resume.targetPlatform
   const lower = (raw || 'custom').trim().toLowerCase()
   return lower === 'job51' ? '51job' : lower
 }
@@ -56,7 +60,9 @@ const STATUS_GROUP_META: Record<
   PENDING: { order: 1, label: '待投递', tone: 'text-teal-700 dark:text-teal-300', icon: 'target' },
   DELIVERED: { order: 2, label: '已投递 / 沟通中', tone: 'text-sky-700 dark:text-sky-300', icon: 'message' },
   CUSTOM: { order: 3, label: '外部 JD 定制', tone: 'text-violet-700 dark:text-violet-300', icon: 'file' },
-  CLOSED: { order: 4, label: '已结束 / 岗已停招', tone: 'text-slate-500 dark:text-slate-400', icon: 'archive' },
+  GENERAL: { order: 4, label: '通用优化', tone: 'text-primary', icon: 'file' },
+  TRACK: { order: 5, label: '方向优化', tone: 'text-primary', icon: 'target' },
+  CLOSED: { order: 6, label: '已结束 / 岗已停招', tone: 'text-slate-500 dark:text-slate-400', icon: 'archive' },
 }
 
 function renderStatusIcon(icon: 'award' | 'target' | 'message' | 'file' | 'archive') {
@@ -158,7 +164,7 @@ export default function TailoredResumeGallery({
     const q = search.trim().toLowerCase()
     return tailoredResumes.filter((r) => {
       if (platformFilter !== 'all') {
-        const p = normalizeGalleryPlatform(r.targetPlatform)
+        const p = normalizeGalleryPlatform(r)
         if (p !== platformFilter) return false
       }
       if (imageFilter === 'with' && !r.hasImageResume) return false
@@ -206,11 +212,13 @@ export default function TailoredResumeGallery({
         }
       } else if (groupBy === 'company') {
         const comp = (r.targetCompanyName || '').trim()
-        key = comp ? `c:${comp.toLowerCase()}` : 'c:unknown'
-        label = comp || '未填公司 / 外部 JD'
+        const kind = normalizeGalleryPlatform(r)
+        key = comp ? `c:${comp.toLowerCase()}` : 'c:'+kind
+        label = comp || PLATFORM_LABELS[kind] || '未填公司'
         order = comp ? 10 : 90
       } else {
-        const bucket = r.targetJobStatusBucket || (r.targetJobId ? 'PENDING' : 'CUSTOM')
+        const bucket = r.tailorMode==='GENERAL' || r.tailorMode==='TRACK'
+          ? r.tailorMode : r.targetJobStatusBucket || (r.targetJobId ? 'PENDING' : 'CUSTOM')
         const meta = STATUS_GROUP_META[bucket] || STATUS_GROUP_META.PENDING
         key = `s:${bucket}`
         label = meta.label
@@ -346,6 +354,8 @@ export default function TailoredResumeGallery({
                 <option value="soe">央国企招聘</option>
                 <option value="wpin">外聘网</option>
                 <option value="gxrc">广西人才网</option>
+                <option value="general">通用优化</option>
+                <option value="track">方向优化</option>
                 <option value="custom">外部 JD</option>
               </Select>
 
@@ -476,7 +486,7 @@ export default function TailoredResumeGallery({
                       const isChecked = visibleCheckedIds.includes(r.id)
                       const parentMaster = r.parentResumeId ? masterById.get(r.parentResumeId) : null
                       const isMenuOpen = openMenuId === r.id
-                      const normalizedPlat = (r.targetPlatform || '').toLowerCase()
+                      const normalizedPlat = normalizeGalleryPlatform(r)
 
                       return (
                         <div
@@ -517,13 +527,13 @@ export default function TailoredResumeGallery({
                                 onClick={(e) => e.stopPropagation()}
                                 ref={isMenuOpen ? menuContainerRef : undefined}
                               >
-                                {r.targetJobStatusLabel && (
+                                {(r.targetJobStatusLabel || r.tailorMode==='GENERAL' || r.tailorMode==='TRACK') && (
                                   <span
                                     className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${statusPillClass(
                                       r.targetJobStatusBucket
                                     )}`}
                                   >
-                                    {r.targetJobStatusLabel}
+                                    {r.tailorMode==='GENERAL' || r.tailorMode==='TRACK' ? PLATFORM_LABELS[normalizedPlat] : r.targetJobStatusLabel}
                                   </span>
                                 )}
                                 {!batchMode && (
@@ -596,7 +606,7 @@ export default function TailoredResumeGallery({
                           {/* 底部：平台 + 改写数 + 来源原版 */}
                           <div className="pt-2.5 border-t border-slate-100 dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                              {r.targetPlatform && (
+                              {r.targetPlatform && !['general','track'].includes(normalizedPlat) && (
                                 <span className="inline-flex items-center gap-1 rounded-md bg-slate-100/90 dark:bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/80">
                                   {KNOWN_BRAND_PLATFORMS.has(normalizedPlat) && (
                                     <PlatformBrandLogo
@@ -618,6 +628,8 @@ export default function TailoredResumeGallery({
                                   专属图
                                 </span>
                               )}
+                              {r.hasPendingCandidate && <span className="rounded-md bg-primary/10 px-2 py-1 text-xs text-primary">候选待采纳</span>}
+                              {r.defaultForJob===false && <span className="text-xs text-muted-foreground">独立副本</span>}
                               {r.tailorStale && (
                                 <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800 dark:text-amber-300">
                                   待刷新
@@ -627,7 +639,6 @@ export default function TailoredResumeGallery({
 
                             {groupBy !== 'master' && parentMaster && (
                               <span
-                                title={`来源原版：${parentMaster.title}`}
                                 className="truncate max-w-[140px] text-[10.5px] text-muted-foreground/85 privacy-mask-strong"
                               >
                                 源：{parentMaster.title}
@@ -647,7 +658,7 @@ export default function TailoredResumeGallery({
 
       <div className="pt-1 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground/85">
         <Sparkles className="h-3.5 w-3.5 text-violet-500" />
-        <span>在「AI 参谋」生成的岗位简历优化也会自动归档到这里</span>
+        <span>在「深度研判」生成的候选稿也可以在这里核对和采纳</span>
       </div>
 
       {/* 单条删除确认 */}

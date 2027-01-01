@@ -48,6 +48,21 @@ public class UserResumeEntity {
     @TableField("resume_kind")
     private String resumeKind; // MASTER | TAILORED
 
+    private String pendingCandidateJson;
+    private String previousAcceptedSnapshotJson;
+    private Integer hasAccepted;
+    @TableField("is_default_for_job")
+    private Integer defaultForJob;
+    private Long copyOfResumeId;
+    private String generatedOrigin;
+    private String tailorMode;
+
+    public boolean isDeliverable() {
+        return !"TAILORED".equalsIgnoreCase(resumeKind)
+                || (!Integer.valueOf(0).equals(hasAccepted) && !Integer.valueOf(0).equals(defaultForJob)
+                && copyOfResumeId == null && !"GENERAL".equals(tailorMode) && !"TRACK".equals(tailorMode));
+    }
+
     @TableField("parent_resume_id")
     private Long parentResumeId; // 岗位定制版派生自哪份母版
 

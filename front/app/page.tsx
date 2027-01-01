@@ -65,9 +65,11 @@ import {
   Layers,
   Loader2,
   MapPin,
+  PencilLine,
   Play,
   RefreshCw,
   Send,
+  ShieldAlert,
   Sparkles,
   Square,
   Star,
@@ -1945,6 +1947,69 @@ export default function HomeOverviewPage() {
 
                         <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground min-w-0">
                           <span className="text-foreground/80 truncate">{job.companyName || '-'}</span>
+                          {job.companyResearchBadge &&
+                            (job.companyResearchBadge.redFlagCount > 0 || job.companyResearchBadge.hasUserNotes) && (() => {
+                              const badge = job.companyResearchBadge!
+                              const hasRedFlags = badge.redFlagCount > 0
+                              const isHighRisk = badge.highRiskCount > 0
+                              return (
+                                <Tooltip
+                                  side="top"
+                                  maxWidth={290}
+                                  content={
+                                    <div className="space-y-1">
+                                      {hasRedFlags ? (
+                                        <>
+                                          <div className="font-semibold text-white">
+                                            公司背调预警（{badge.redFlagCount} 条风险线索{badge.cacheExpired ? ' · 缓存已过期' : ''}）
+                                          </div>
+                                          {(badge.redFlagHighlights || []).map((hl, idx) => (
+                                            <div key={idx} className="text-[11px] text-amber-200 leading-4">
+                                              • {hl}
+                                            </div>
+                                          ))}
+                                        </>
+                                      ) : (
+                                        <div className="font-semibold text-white">已记录公司人工背调备注</div>
+                                      )}
+                                      {badge.hasUserNotes && badge.userNotesPreview && (
+                                        <div className="text-[11px] text-slate-200 leading-4 privacy-mask">
+                                          {hasRedFlags ? `备注：${badge.userNotesPreview}` : badge.userNotesPreview}
+                                        </div>
+                                      )}
+                                      <div className="text-[10.5px] text-slate-400">点击直达公司背调与备注</div>
+                                    </div>
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setDrawerTarget({ platform: itemPlatform, jobId: job.id })
+                                      setDrawerTab('company')
+                                    }}
+                                    className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[10px] font-medium shrink-0 transition-colors cursor-pointer ${
+                                      hasRedFlags
+                                        ? isHighRisk
+                                          ? 'bg-rose-500/14 text-rose-700 dark:text-rose-300 hover:bg-rose-500/22'
+                                          : 'bg-amber-500/16 text-amber-800 dark:text-amber-300 hover:bg-amber-500/25'
+                                        : 'bg-teal-500/12 text-teal-800 dark:text-teal-300 hover:bg-teal-500/20'
+                                    }`}
+                                  >
+                                    {hasRedFlags ? (
+                                      <ShieldAlert className="h-2.5 w-2.5 shrink-0" />
+                                    ) : (
+                                      <PencilLine className="h-2.5 w-2.5 shrink-0" />
+                                    )}
+                                    <span>
+                                      {hasRedFlags
+                                        ? `背调预警${badge.redFlagCount > 1 ? `·${badge.redFlagCount}` : ''}`
+                                        : '有备注'}
+                                    </span>
+                                  </button>
+                                </Tooltip>
+                              )
+                            })()}
                           {job.district && job.district !== '未标注区域' && (
                             <>
                               <span aria-hidden="true" className="opacity-45 shrink-0">·</span>
@@ -2424,6 +2489,8 @@ export default function HomeOverviewPage() {
         aiTaskForTrack={(trackId) => drawerJob ? activeAiTaskByKey.get(`${drawerPlatform}:${jobTrackKey(drawerJob.id, trackId)}`) ?? null : null}
         aiReportRefreshKey={aiReportRefreshKey}
         onReportNotice={setActionNotice}
+        onCompanyNotesChanged={() => void fetchOverviewRef.current(true)}
+        onCompanyResearchRefreshed={() => void fetchOverviewRef.current(true)}
       />
 
       {/* Boss 平台打招呼确认框 */}

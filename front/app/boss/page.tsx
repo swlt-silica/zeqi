@@ -1665,7 +1665,7 @@ export default function BossPage() {
             }`}
           >
             <BiBrain className="text-[15px] xl:text-base shrink-0" />
-            <span>AI 参谋</span>
+            <span>深度研判</span>
             {advisorPoolMeta.active > 0 ? (
               <Tooltip content={`队列运行中 ${advisorPoolMeta.active} 项`}>
                 <span className="inline-flex h-2 w-2 rounded-full bg-violet-500 animate-pulse" />

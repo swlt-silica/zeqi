@@ -53,6 +53,9 @@ public class BossRecommendationService {
     private StarredJobService starredJobService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CompanyResearchService companyResearchService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private javax.sql.DataSource dataSource;
 
     public void setDataSourceForTesting(javax.sql.DataSource dataSource) {
@@ -100,6 +103,16 @@ public class BossRecommendationService {
 
     public void setStarredJobServiceForTesting(StarredJobService starredJobService) {
         this.starredJobService = starredJobService;
+    }
+
+    public void setCompanyResearchServiceForTesting(CompanyResearchService companyResearchService) {
+        this.companyResearchService = companyResearchService;
+    }
+
+    public void attachCompanyResearchBadges(List<RecommendationItemDto> items) {
+        if (companyResearchService != null && items != null && !items.isEmpty()) {
+            companyResearchService.attachResearchBadges(items);
+        }
     }
 
     public void setJobTrackServiceForTesting(JobTrackService jobTrackService) {
@@ -1096,9 +1109,11 @@ public class BossRecommendationService {
         int to = Math.min(total, from + size);
         List<RecommendationItemDto> pageItems = from >= to ? Collections.emptyList() : new ArrayList<>(matched.subList(from, to));
 
-        // Phase 5-C：仅为最终返回的当前页条目附加跨平台同公司 / 同岗位关联提示，低开销防重复投递
+        // Phase 5-C + T-22：仅为最终返回的当前页条目附加跨平台关联提示与公司背调徽章；
+        // 首页总览（attachCrossPlatform=false）会在精选出最终优先岗位后统一挂一次徽章，避免重复全表扫描背调缓存。
         if (attachCrossPlatform) {
             attachCrossPlatformMatches(normPlatform, pageItems, null);
+            attachCompanyResearchBadges(pageItems);
         }
 
         return RecommendationPagedResult.builder()
@@ -1405,6 +1420,7 @@ public class BossRecommendationService {
         applyLinkAvailability(normPlatform, dto, job,
                 com.zeqi.application.scoring.platform.SqlPlatformTableHelper.loadJobLinkStatusForJob(dataSource, normPlatform, job.getId()));
         attachCrossPlatformMatches(normPlatform, List.of(dto));
+        attachCompanyResearchBadges(List.of(dto));
         return dto;
     }
 

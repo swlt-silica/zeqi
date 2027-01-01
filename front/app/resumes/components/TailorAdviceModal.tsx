@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { API_BASE } from '@/lib/api'
+import { usePrivacy } from '@/app/components/PrivacyProvider'
 import { useAiActionConfirm } from '@/app/components/useAiActionConfirm'
 import { isImeSafeEnter } from '@/lib/utils'
 import {
@@ -43,6 +44,8 @@ export default function TailorAdviceModal({
   inlineMode = false,
   open = true,
   masterResumes,
+  tracks,
+  existing,
   selectedMasterId,
   onSelectMasterId,
   aiConfigured,
@@ -58,6 +61,8 @@ export default function TailorAdviceModal({
   inlineMode?: boolean
   open?: boolean
   masterResumes: ResumeSummary[]
+  existing: ResumeSummary[]
+  tracks: {id: number; name: string}[]
   selectedMasterId: number | null
   onSelectMasterId: (id: number) => void
   aiConfigured: boolean
@@ -70,7 +75,10 @@ export default function TailorAdviceModal({
   onGenerated: (savedResumeId: number) => Promise<void>
   onNotice: (n: { type: 'success' | 'error' | 'warning' | 'info'; text: string }) => void
 }) {
-  const [sourceMode, setSourceMode] = useState<'collected' | 'custom'>('collected')
+  const { privacyMode } = usePrivacy()
+  const [sourceMode, setSourceMode] = useState<'collected' | 'custom' | 'GENERAL' | 'TRACK'>(initialJobId ? 'collected' : 'GENERAL')
+  const [direction,setDirection] = useState<number | null>(initialTrackId || null)
+  const selectedTrack = tracks.find(t=>t.id===direction) ?? tracks[0]
   const [platformFilter, setPlatformFilter] = useState<string>(initialPlatform || 'all')
   const [searchQuery, setSearchQuery] = useState('')
   const [jobs, setJobs] = useState<TailorJobCandidate[]>([])
@@ -84,6 +92,7 @@ export default function TailorAdviceModal({
   const [customJdText, setCustomJdText] = useState('')
   const [userFocusNote, setUserFocusNote] = useState('')
   const [generating, setGenerating] = useState(false)
+  const [formError,setFormError] = useState('')
   const candidatesRequest = useRef(0)
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
 
@@ -122,16 +131,19 @@ export default function TailorAdviceModal({
 
   useEffect(() => {
     if ((!open && !inlineMode) || !initialJobId) return
+    setSourceMode('collected')
     setSelectedJobKey(`${initialPlatform || 'boss'}:${initialJobId}`)
     setPlatformFilter(initialPlatform || 'boss')
   }, [initialJobId, initialPlatform, open, inlineMode])
 
   useEffect(() => {
     if (!open && !inlineMode) return
+    if (sourceMode !== 'collected') return
+    const requests = candidatesRequest
     void loadCandidates(platformFilter, '')
-    return () => { candidatesRequest.current++ }
+    return () => { requests.current++ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, inlineMode, platformFilter, initialJobId, initialPlatform])
+  }, [open, inlineMode, platformFilter, initialJobId, initialPlatform, sourceMode])
 
   const selectedJob = useMemo(() => {
     if (!selectedJobKey) return null
@@ -143,6 +155,7 @@ export default function TailorAdviceModal({
     const handleEsc = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !generating) {
         event.preventDefault()
+        setFormError('')
         onClose?.()
       }
     }
@@ -152,15 +165,21 @@ export default function TailorAdviceModal({
 
   if (!inlineMode && !open) return null
 
+  const closeModal = () => { setFormError(''); onClose?.() }
+  const report = (notice: Parameters<typeof onNotice>[0]) => {
+    if (inlineMode || notice.type==='success') onNotice(notice)
+    else setFormError(notice.text)
+  }
   const handleGenerate = async () => {
+    setFormError('')
     const sourceId = pendingSuggestion?.sourceResumeId ?? activeMaster?.id
     if (generating || !sourceId) return
     if (!pendingSuggestion && sourceMode === 'collected' && !selectedJob) {
-      onNotice({ type: 'warning', text: '请先选择一个目标岗位，或切到「粘贴外部 JD」模式。' })
+      report({ type: 'warning', text: '请先选择一个目标岗位，或切到「粘贴外部 JD」模式。' })
       return
     }
     if (!pendingSuggestion && sourceMode === 'custom' && customJdText.trim().length < 15) {
-      onNotice({ type: 'warning', text: '请粘贴至少 15 字的目标岗位 JD 内容。' })
+      report({ type: 'warning', text: '请粘贴至少 15 字的目标岗位 JD 内容。' })
       return
     }
 
@@ -175,8 +194,9 @@ export default function TailorAdviceModal({
         selectedJob != null &&
         selectedJob.jobId === initialJobId &&
         canonicalPlat(selectedJob.platform) === canonicalPlat(initialPlatform || 'boss')
-      const payload =
-        sourceMode === 'collected' && selectedJob
+      const payload = sourceMode === 'GENERAL' || sourceMode === 'TRACK'
+        ? {mode:sourceMode, trackId:sourceMode==='TRACK'?selectedTrack?.id:null, userFocusNote:userFocusNote.trim()}
+        : sourceMode === 'collected' && selectedJob
           ? {
               platform: selectedJob.platform,
               jobId: selectedJob.jobId,
@@ -191,55 +211,61 @@ export default function TailorAdviceModal({
               userFocusNote: userFocusNote.trim(),
             }
 
+      const current = existing.find(r => r.defaultForJob !== false && (sourceMode === 'collected' && selectedJob
+        ? r.targetJobId===selectedJob.jobId && canonicalPlat(r.targetPlatform)===canonicalPlat(selectedJob.platform)
+          && (r.targetTrackId??null)===((matchesInitialJob ? initialTrackId : null)??selectedJob.trackId??null)
+        : sourceMode!=='custom' && r.tailorMode===sourceMode && r.parentResumeId===sourceId
+          && (sourceMode!=='TRACK' || r.targetTrackId===selectedTrack?.id)))
       const res = await fetch(`${API_BASE}/api/resumes/${sourceId}/tailor${pendingSuggestion ? '/save' : ''}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(pendingSuggestion ?? payload),
+        body: JSON.stringify(pendingSuggestion ?? {...payload, workspaceId:current?.id, expectedUpdatedAt:current?.updatedAt, expectNew:!current}),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
         if (data.code === 'SUGGESTION_SAVE_FAILED' && data.tailor) onPendingSuggestionChange(data.tailor)
-        onNotice({ type: 'error', text: data.message || 'AI 简历优化生成失败，请检查模型配置' })
+        report({ type: 'error', text: data.message || 'AI 简历优化生成失败，请检查模型配置' })
         return
       }
       const savedId: number | null = data.savedResumeId ?? data.tailor?.savedResumeId ?? data.resume?.id ?? null
       if (!savedId) {
         if (data.tailor) onPendingSuggestionChange(data.tailor)
-        onNotice({ type: 'error', text: '暂未确认优化方案已保存，请重试保存。' })
+        report({ type: 'error', text: '暂未确认优化方案已保存，请重试保存。' })
         return
       }
       onPendingSuggestionChange(null)
-      onNotice({
+      report({
         type: 'success',
-        text: '已保存 AI 简历优化方案',
+        text: '已生成候选稿，请核对后采纳',
       })
       await onGenerated(savedId)
-      onClose?.()
+      closeModal()
     } catch {
-      onNotice({ type: 'error', text: pendingSuggestion ? '保存请求失败，已保留本次建议' : '网络异常，无法连接 AI 优化服务' })
+      report({ type: 'error', text: pendingSuggestion ? '保存请求失败，已保留本次建议' : '网络异常，无法连接 AI 优化服务' })
     } finally {
       setGenerating(false)
     }
   }
 
   const content = (
-    <Card className={inlineMode ? '' : 'border-0 shadow-none'}>
+    <Card onChangeCapture={()=>setFormError('')} className={inlineMode ? '' : 'border-0 shadow-none'}>
       <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <CardTitle className="text-sm flex items-center gap-1.5 shrink-0">
-            <Wand2 className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            <Wand2 className="h-4 w-4 text-primary" />
             <span>生成 AI 简历优化方案</span>
           </CardTitle>
           {activeMaster && (
             <div className="inline-flex items-center gap-1.5 text-xs">
               <span className="text-muted-foreground">基于原版：</span>
               <select
+                disabled={privacyMode}
                 value={activeMaster.id}
                 onChange={(e) => {
                   const id = Number(e.target.value)
                   if (id > 0) onSelectMasterId(id)
                 }}
-                className="h-7 max-w-[230px] rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#111622] px-2 text-xs font-medium text-foreground privacy-mask-strong"
+                className="h-7 max-w-[230px] rounded-lg border border-slate-200 dark:border-white/15 bg-card px-2 text-xs font-medium text-foreground privacy-mask-strong"
               >
                 {masterResumes.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -252,14 +278,18 @@ export default function TailorAdviceModal({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 p-0.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 p-0.5 text-xs">
+            {(['GENERAL','TRACK'] as const).map(mode=><button type="button" key={mode} aria-pressed={sourceMode===mode}
+              onClick={()=>{setFormError('');setSourceMode(mode)}} className={'rounded-md px-2.5 py-1 font-medium '+(sourceMode===mode?'bg-primary text-primary-foreground':'text-muted-foreground hover:text-foreground')}>
+              {mode==='GENERAL'?'通用优化':'按方向优化'}
+            </button>)}
             <button
               type="button"
-              onClick={() => setSourceMode('collected')}
+              onClick={() => {setFormError('');setSourceMode('collected')}}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
                 sourceMode === 'collected'
-                  ? 'bg-teal-600 text-white shadow-xs'
+                  ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -268,10 +298,10 @@ export default function TailorAdviceModal({
             </button>
             <button
               type="button"
-              onClick={() => setSourceMode('custom')}
+              onClick={() => {setFormError('');setSourceMode('custom')}}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
                 sourceMode === 'custom'
-                  ? 'bg-teal-600 text-white shadow-xs'
+                  ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -283,7 +313,7 @@ export default function TailorAdviceModal({
             <button
               type="button"
               disabled={generating}
-              onClick={onClose}
+              onClick={closeModal}
               className="rounded-lg p-1 text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10 hover:text-foreground"
               aria-label="关闭弹窗"
             >
@@ -306,13 +336,22 @@ export default function TailorAdviceModal({
           </div>
         )}
 
-        {sourceMode === 'collected' ? (
+        {sourceMode==='GENERAL' ? (
+          <p className="rounded-xl bg-muted/60 p-4 text-sm leading-6 text-muted-foreground">先把通用简历写清楚。核对经历、提炼真实成果，并找出值得补充的细节。采纳后可另存为新母版。</p>
+        ) : sourceMode==='TRACK' ? (
+          <label className="flex flex-wrap items-center gap-3 text-sm">目标方向
+            {selectedTrack ? <select disabled={privacyMode} className="privacy-mask-strong rounded-lg border border-input bg-card px-3 py-2" value={selectedTrack.id}
+              onChange={e=>setDirection(Number(e.target.value))}>{tracks.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select>
+              : <Link href="/preferences" className="text-primary">先创建一个求职方向</Link>}
+            <span className="text-xs text-muted-foreground">突出方向共性能力，采纳后可另存母版并自行绑定。</span>
+          </label>
+        ) : sourceMode === 'collected' ? (
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={platformFilter}
                 onChange={(e) => setPlatformFilter(e.target.value)}
-                className="h-8 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#111622] px-2.5 text-xs text-foreground"
+                className="h-8 rounded-lg border border-slate-200 dark:border-white/15 bg-card px-2.5 text-xs text-foreground"
               >
                 <option value="all">全部平台</option>
                 <option value="boss">Boss直聘</option>
@@ -365,7 +404,7 @@ export default function TailorAdviceModal({
                     <button
                       key={key}
                       type="button"
-                      onClick={() => setSelectedJobKey(key)}
+                      onClick={() => {setFormError('');setSelectedJobKey(key)}}
                       className={`w-full text-left px-3 py-2 text-xs transition-colors flex flex-wrap items-center justify-between gap-2 ${
                         picked
                           ? 'bg-teal-500/12 text-foreground'
@@ -407,7 +446,7 @@ export default function TailorAdviceModal({
                         )}
                         {job.existingTailoredResumeId && (
                           <span className="rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 px-1.5 py-0.2 font-medium">
-                            已有建议（重跑覆盖）
+                            已有记录（生成新候选稿）
                           </span>
                         )}
                       </div>
@@ -424,13 +463,13 @@ export default function TailorAdviceModal({
                 value={customJobTitle}
                 onChange={(e) => setCustomJobTitle(e.target.value)}
                 placeholder="目标岗位名称（如：AI 产品经理 / 电商运营主管）"
-                className="h-8 text-xs"
+                className="privacy-mask h-8 text-xs"
               />
               <Input
                 value={customCompanyName}
                 onChange={(e) => setCustomCompanyName(e.target.value)}
                 placeholder="目标公司名称（可选，便于按公司分组）"
-                className="h-8 text-xs"
+                className="privacy-mask h-8 text-xs"
               />
             </div>
             <Textarea
@@ -438,7 +477,7 @@ export default function TailorAdviceModal({
               onChange={(e) => setCustomJdText(e.target.value)}
               rows={5}
               placeholder="在这里粘贴目标岗位的职位描述（岗位职责、任职要求、加分项等）..."
-              className="text-xs leading-5"
+              className="privacy-mask text-xs leading-5"
             />
           </div>
         )}
@@ -452,15 +491,15 @@ export default function TailorAdviceModal({
           />
           <Button
             type="button"
-            disabled={generating || (!pendingSuggestion && (!aiConfigured || !activeMaster))}
+            disabled={generating || (!pendingSuggestion && (!aiConfigured || !activeMaster || (sourceMode==='TRACK' && !selectedTrack)))}
             onClick={() => {
               if (pendingSuggestion) {
                 void handleGenerate()
                 return
               }
               confirmAiAction({
-                title: '确认生成 AI 岗位简历优化建议？',
-                description: '将对照所选简历母版（本机脱敏后）与目标岗位 JD，调用大模型生成关键词对齐矩阵、改写对照与专属开场白。',
+                title: '生成新的简历候选稿？',
+                description: '将使用本机脱敏的母版与相关已确认素材。新候选稿会替换同一目标下原有的待确认草稿，已采纳的定稿保持不变。',
                 confirmLabel: '确认生成',
                 onConfirm: () => void handleGenerate(),
               })
@@ -481,6 +520,7 @@ export default function TailorAdviceModal({
           </Button>
         </div>
 
+        {formError && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-400">{formError}</p>}
         {pendingSuggestion && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs space-y-2">
             <p role="alert">本次建议已生成，保存失败。可以查看当前结果或重试保存。</p>
@@ -505,7 +545,7 @@ export default function TailorAdviceModal({
     <div
       className="fixed inset-0 z-[9990] flex items-center justify-center bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] p-4 animate-in fade-in duration-150"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !generating) onClose?.()
+        if (e.target === e.currentTarget && !generating) closeModal()
       }}
     >
       <div

@@ -433,7 +433,10 @@ function BatchDeliverDialogContent({
   }, [isBoss, selectedQueue, bossMetaMap])
 
   const bossHasAnyImage = useMemo(
-    () => isBoss && selectedQueue.some((j) => Boolean(bossMetaMap[j.id]?.resumePreview?.hasImage)),
+    () => isBoss && selectedQueue.some((j) => {
+      const preview = bossMetaMap[j.id]?.resumePreview
+      return preview?.hasImage && !preview.imagePredatesSuggestion
+    }),
     [isBoss, selectedQueue, bossMetaMap]
   )
 
@@ -476,7 +479,7 @@ function BatchDeliverDialogContent({
           companyName: job.companyName || null,
           salary: job.salary || null,
           customGreeting: meta.greeting.trim(),
-          sendImgResume: Boolean(sendImgResume && meta.resumePreview?.hasImage),
+          sendImgResume: Boolean(sendImgResume && meta.resumePreview?.hasImage && !meta.resumePreview.imagePredatesSuggestion),
           allowRepeatChat: false,
           trackId: meta.resumePreview?.selection.trackId ?? meta.trackId ?? null,
           expectedResume: meta.resumePreview?.selection,
@@ -1006,7 +1009,8 @@ function BatchDeliverDialogContent({
                                       <span className="rounded-full bg-slate-100 dark:bg-white/10 px-2 py-0.5 text-slate-600 dark:text-slate-300">
                                         {greetingSourceLabel(meta.greetingSource)}
                                       </span>
-                                      {meta.resumePreview?.hasImage && sendImgResume && (
+                                      {meta.resumePreview?.imagePredatesSuggestion && <span className="text-xs text-amber-800 dark:text-amber-200">图片待核对，本次不附图</span>}
+                                      {meta.resumePreview?.hasImage && !meta.resumePreview.imagePredatesSuggestion && sendImgResume && (
                                         <span className="rounded-full bg-blue-500/12 px-2 py-0.5 text-blue-700 dark:text-blue-300">
                                           附图片简历
                                         </span>

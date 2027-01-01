@@ -2,9 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
+import ResumeMarkdownPreview from "@/app/resumes/components/ResumeMarkdownPreview"
 import { Button } from "@/components/ui/button"
-import { Select } from "@/components/ui/select"
-import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { InfoTip, Tooltip } from "@/components/ui/tooltip"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -38,8 +37,6 @@ import {
   type QueueSummary,
   type ResumeTailorPack,
 } from "./AiDeepReportPanel"
-import { buildLocalExportMarkdown, printTailoredResumeMarkdown } from "./tailored-resume-print"
-import { exportTextFile } from "@/lib/file-export"
 import BossGreetingConfirmModal, {
   type GreetingDeliveryOptions,
   type GreetingTargetJob,
@@ -64,7 +61,6 @@ import {
   ChevronUp,
   Compass,
   Copy,
-  Download,
   ExternalLink,
   EyeOff,
   FileCheck2,
@@ -72,21 +68,17 @@ import {
   Flame,
   Globe,
   HelpCircle,
-  ListOrdered,
   Loader2,
   MessageSquareText,
   Mic,
   PenLine,
-  Printer,
   RefreshCw,
   RotateCcw,
-  Scissors,
   Send,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Swords,
-  Tag,
   Target,
   ThumbsDown,
   ThumbsUp,
@@ -341,8 +333,8 @@ export default function AiAdvisorPanel({
   const poolViewRef = useRef(poolViewKey)
   poolViewRef.current = poolViewKey
   const [loadedPoolKey, setLoadedPoolKey] = useState<string | null>(null)
-  const items = loadedPoolKey === poolViewKey ? loadedItems : []
-  const inactiveItems = loadedPoolKey === poolViewKey ? loadedInactiveItems : []
+  const items = useMemo(() => loadedPoolKey === poolViewKey ? loadedItems : [], [loadedPoolKey, poolViewKey, loadedItems])
+  const inactiveItems = useMemo(() => loadedPoolKey === poolViewKey ? loadedInactiveItems : [], [loadedPoolKey, poolViewKey, loadedInactiveItems])
   const [counts, setCounts] = useState<PoolCounts>({
     total: 0,
     evaluated: 0,
@@ -433,8 +425,6 @@ export default function AiAdvisorPanel({
   const [tailoringScope, setTailoringScope] = useState<typeof reportScope | null>(null)
   const generatingPrep = preparingScope === reportScope
   const generatingTailor = tailoringScope === reportScope
-  const [savingTailoredToCenter, setSavingTailoredToCenter] = useState(false)
-  const [saveTailoredWithImage, setSaveTailoredWithImage] = useState(false)
   const [centerResumes, setCenterResumes] = useState<
     Array<{
       id: number
@@ -447,6 +437,7 @@ export default function AiAdvisorPanel({
       targetTrackId?: number | null
       hasImageResume?: boolean
       imagePredatesSuggestion?: boolean
+      manuallyEditedText?: boolean; defaultForJob?: boolean; hasPendingCandidate?: boolean; updatedAt?: string
       active?: boolean
     }>
   >([])
@@ -473,17 +464,34 @@ export default function AiAdvisorPanel({
           targetTrackId?: number | null
           hasImageResume?: boolean
           imagePredatesSuggestion?: boolean
+          manuallyEditedText?: boolean; defaultForJob?: boolean; hasPendingCandidate?: boolean; updatedAt?: string
           active?: boolean
         }>
         setCenterResumes(list)
+        return list
       }
     } catch {
       // ignore
     }
+    return null
   }, [])
 
   useEffect(() => {
     void loadCenterResumes()
+  }, [loadCenterResumes])
+
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") {
+        void loadCenterResumes()
+      }
+    }
+    window.addEventListener("focus", refreshOnReturn)
+    document.addEventListener("visibilitychange", refreshOnReturn)
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn)
+      document.removeEventListener("visibilitychange", refreshOnReturn)
+    }
   }, [loadCenterResumes])
 
   const [greetingModalJob, setGreetingModalJob] = useState<GreetingTargetJob | null>(null)
@@ -563,7 +571,7 @@ export default function AiAdvisorPanel({
         : nextList[0]?.jobId ?? null)
     } catch (e) {
       if (!silent && isCurrent()) {
-        setNotice({ success: false, text: e instanceof Error ? `加载 AI 参谋池失败：${e.message}` : "加载 AI 参谋池失败" })
+        setNotice({ success: false, text: e instanceof Error ? `加载深度研判池失败：${e.message}` : "加载深度研判池失败" })
       }
     } finally {
       if (isCurrent()) setLoadingPool(false)
@@ -788,10 +796,10 @@ export default function AiAdvisorPanel({
       const data = await res.json().catch(() => ({}))
       if (res.ok && data.success && data.policy) {
         applySavedPolicy(data.policy)
-        setNotice({ success: true, text: data.message || "已更新 AI 参谋策略" })
+        setNotice({ success: true, text: data.message || "已更新深度研判策略" })
       } else {
         setPolicy(savedPolicyRef.current)
-        setNotice({ success: false, text: data.message || "保存 AI 参谋策略失败" })
+        setNotice({ success: false, text: data.message || "保存深度研判策略失败" })
       }
     } catch {
       setPolicy(savedPolicyRef.current)
@@ -859,12 +867,21 @@ export default function AiAdvisorPanel({
     })
   }
 
-  const requestGenerateResumeTailor = (jobId: number, force = false) => {
+  const requestGenerateResumeTailor = async (jobId: number, force = false) => {
+    const scope = reportScope
+    const latest = await loadCenterResumes()
+    if (scope !== reportScopeRef.current) return
+    if (!latest) {
+      setNotice({success:false,text:"未能读取简历中心的最新版本，请重试。"})
+      return
+    }
+    const row = latest.find(r=>r.resumeKind==="TAILORED" && r.defaultForJob!==false &&
+      r.targetJobId===jobId && r.targetTrackId===scope.trackId && r.targetPlatform===platform)
     confirmAiAction({
-      title: force ? "确认重新生成一岗一策简历优化方案？" : "确认生成一岗一策简历优化方案？",
-      description: `将结合所选简历母版（本机脱敏后）与「${selectedPoolItem?.jobName || "当前岗位"}」JD，调用大模型生成关键词对齐矩阵与改写建议（约 10–25 秒）。`,
-      confirmLabel: force ? "确认重新生成" : "确认生成",
-      onConfirm: () => void handleGenerateResumeTailor(jobId, force),
+      title: force ? "重新生成候选简历？" : "为这个岗位生成候选简历？",
+      description: "将使用脱敏的母版、已确认的经历与岗位要求。新候选稿不会改变投递定稿。"+(row?.hasPendingCandidate?"本次会替换尚未采纳的草稿。":""),
+      confirmLabel: "生成候选稿",
+      onConfirm: () => { if (scope===reportScopeRef.current) void handleGenerateResumeTailor(jobId,force,row?.updatedAt) },
     })
   }
 
@@ -987,28 +1004,7 @@ export default function AiAdvisorPanel({
     }
   }
 
-  const downloadMarkdown = async (filename: string, content: string, includeLocalContact = false) => {
-    if (!content) return
-    const payload = includeLocalContact ? buildLocalExportMarkdown(content) : content
-    const res = await exportTextFile(filename, payload, {
-      mimeType: "text/markdown;charset=utf-8",
-      fallbackExt: "md",
-    })
-    if (!res.ok) {
-      setNotice({ success: false, text: res.error })
-      return
-    }
-    if (res.cancelled) return
-    setNotice({
-      success: true,
-      text:
-        res.method === "desktop-dialog" && res.path
-          ? `已保存文件：${res.path}`
-          : `已导出「${res.fileName}」，请前往系统「下载」目录查看。`,
-    })
-  }
-
-  const handleGenerateResumeTailor = async (jobId: number, force = false) => {
+  const handleGenerateResumeTailor = async (jobId: number, force = false, expectedUpdatedAt?: string) => {
     if (generatingTailor) return
     const scope = reportScope
     if (scope.jobId !== jobId || scope.trackId == null) return
@@ -1020,7 +1016,7 @@ export default function AiAdvisorPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          force,
+          force, expectedUpdatedAt:expectedUpdatedAt ?? null,
           ...(selectedTailorResumeId ? { resumeId: selectedTailorResumeId } : {}),
           trackId: scope.trackId,
         }),
@@ -1038,115 +1034,13 @@ export default function AiAdvisorPanel({
       setReportRefreshSeq((n) => n + 1)
       setNotice({
         success: true,
-        text: data.message || "已生成一岗一策简历优化方案，并已自动同步存入「简历中心 → AI 简历优化」",
+        text: data.message || "已生成候选稿，请在简历中心确认采纳",
       })
       await loadPool(true)
     } catch {
       if (isCurrent()) setNotice({ success: false, text: "生成简历优化方案请求超时或失败，请检查模型配置后重试" })
     } finally {
       setTailoringScope((prev) => prev === scope ? null : prev)
-    }
-  }
-
-  const handlePrintCenterTailored = async (resumeId: number, fallbackTitle: string) => {
-    try {
-      const res = await fetch(`${API_BASE}/api/resumes/${resumeId}`)
-      const data = await res.json().catch(() => ({}))
-      const md = (data?.draft?.structuredMarkdown || data?.sanitizedText || "").trim()
-      if (!md) {
-        setNotice({ success: false, text: "未读取到该定制版本的正文内容" })
-        return
-      }
-      const error = printTailoredResumeMarkdown(data?.resume?.title || fallbackTitle, md)
-      if (error) setNotice({ success: false, text: error })
-    } catch {
-      setNotice({ success: false, text: "读取简历中心定制版失败" })
-    }
-  }
-
-  const handleSaveStage3ToResumeCenter = async () => {
-    if (!selectedPoolItem || !report?.resumeTailor || savingTailoredToCenter) return
-    const md = (report.resumeTailor.tailoredResumeMarkdown || report.resumeTailor.markdownExport || "").trim()
-    if (!md) {
-      setNotice({ success: false, text: "当前微调方案缺少可保存的定制正文" })
-      return
-    }
-    const existingSaved = centerResumes.find(
-      (r) =>
-        r.resumeKind === "TAILORED" &&
-        r.targetJobId === selectedPoolItem.jobId &&
-        (r.targetTrackId ?? null) === effectiveTrackId &&
-        (!r.targetPlatform || r.targetPlatform.toLowerCase() === platform.toLowerCase())
-    )
-    const parentId = report.resumeTailor.sourceResumeId ?? null
-    const sourceGreeting = greetingEdit?.key === reportScope.key
-      ? greetingEdit.text
-      : report.resumeTailor.explicitSourceResume ? "" : draftGreeting
-    const url = parentId
-      ? `${API_BASE}/api/resumes/${parentId}/save-tailored`
-      : `${API_BASE}/api/resumes/save-tailored`
-    const suggestedTitle = selectedPoolItem.companyName
-      ? `${selectedPoolItem.companyName}·${selectedPoolItem.jobName || "岗位"}（简历优化）`
-      : `${selectedPoolItem.jobName || "岗位"}（简历优化）`
-
-    setSavingTailoredToCenter(true)
-    setNotice(null)
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: suggestedTitle.slice(0, 60),
-          targetPlatform: platform,
-          targetJobId: selectedPoolItem.jobId,
-          targetTrackId: effectiveTrackId,
-          targetJobTitle: selectedPoolItem.jobName || "",
-          targetCompanyName: selectedPoolItem.companyName || "",
-          tailoredMarkdown: md,
-          summaryText: sourceGreeting.trim(),
-          autoRenderImage: saveTailoredWithImage,
-          overwriteResumeId: existingSaved?.id ?? null,
-          tailorReport: {
-            sourceResumeId: parentId,
-            sourceResumeTitle: report.resumeTailor.sourceResumeTitle,
-            sourceResumeUpdatedAt: report.resumeTailor.sourceResumeUpdatedAt,
-            sourceJobInputHash: report.resumeTailor.sourceJobInputHash,
-            generatedAt: report.resumeTailor.generatedAt,
-            modelUsed: report.resumeTailor.modelUsed,
-            targetPlatform: platform,
-            targetJobId: selectedPoolItem.jobId,
-            targetTrackId: effectiveTrackId,
-            targetJobTitle: selectedPoolItem.jobName,
-            targetCompanyName: selectedPoolItem.companyName,
-            targetPositioning: report.resumeTailor.targetPositioning,
-            tailoredSummary: report.resumeTailor.tailoredSummary,
-            tailoredGreeting: sourceGreeting.trim(),
-            tailoredMarkdown: md,
-            priorityOrder: report.resumeTailor.priorityOrder ?? [],
-            rewriteSuggestions: report.resumeTailor.rewriteSuggestions ?? [],
-            keywordAlignments: report.resumeTailor.keywordAlignments ?? [],
-            trimSuggestions: report.resumeTailor.trimSuggestions ?? [],
-          },
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.success) {
-        setNotice({ success: false, text: data.message || "存入简历中心失败" })
-        return
-      }
-      await loadCenterResumes()
-      setNotice({
-        success: true,
-        text:
-          data.message ||
-          (platformDesc.deliveryMode === "CHAT_GREETING"
-            ? "已存入「简历中心 → AI 简历优化」！后续点「打招呼」将自动优先匹配该方案与配套图片。"
-            : "已存入「简历中心 → AI 简历优化」，可随时前往查看对照或导出！"),
-      })
-    } catch {
-      setNotice({ success: false, text: "存入简历中心请求失败，请确认后端服务正常" })
-    } finally {
-      setSavingTailoredToCenter(false)
     }
   }
 
@@ -1626,7 +1520,7 @@ export default function AiAdvisorPanel({
 
         {!aiConfigured && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
-            <span>尚未配置大模型 API（BASE_URL / API_KEY / MODEL），配置完成后即可一键运行 AI 参谋研判。</span>
+            <span>尚未配置大模型 API（BASE_URL / API_KEY / MODEL），配置完成后即可一键运行深度研判。</span>
             <Link href="/env-config" className="font-semibold underline shrink-0">
               去环境配置 →
             </Link>
@@ -1662,7 +1556,7 @@ export default function AiAdvisorPanel({
             className="whale-only h-16 w-auto object-contain mb-1"
           />
           <Loader2 className="whale-hide h-5 w-5 animate-spin text-violet-500" />
-          <span>加载 AI 参谋决策池...</span>
+          <span>加载深度研判决策池...</span>
         </div>
       ) : items.length === 0 && verdictFilter !== "INACTIVE" ? (
         <div className="rounded-2xl border border-dashed border-violet-400/50 bg-white dark:bg-[#171d29] p-10 text-center space-y-4">
@@ -1686,7 +1580,7 @@ export default function AiAdvisorPanel({
           </div>
           <div className="space-y-1.5 max-w-xl mx-auto">
             <h3 className="celadon-serif text-base font-bold text-foreground">
-              {inactiveItems.length > 0 ? "当前活跃决策池已清空" : "AI 参谋决策池还是空的"}
+              {inactiveItems.length > 0 ? "当前活跃决策池已清空" : "深度研判决策池还是空的"}
             </h3>
             <p className="text-xs text-muted-foreground leading-6">
               开启上方「自动研判入池」后，增量快扫发现的 S/A 级优质岗位会自动进入这里深度研判；你也可以现在一键把库里未分析的{" "}
@@ -1730,7 +1624,7 @@ export default function AiAdvisorPanel({
           <aside className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.06)] lg:sticky lg:top-4">
             <div className="px-3.5 pt-3 pb-2.5 border-b border-slate-100 dark:border-white/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-foreground">AI 参谋决策池 ({counts.total})</span>
+                <span className="text-xs font-bold text-foreground">深度研判决策池 ({counts.total})</span>
                 <span className="text-[11px] text-muted-foreground">按行动优先级排序</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -1903,7 +1797,7 @@ export default function AiAdvisorPanel({
                                 disabled={updatingObsId === it.jobId}
                                 onClick={() => void handleSetPoolItemStatus(it, "ACTIVE")}
                                 className="inline-flex items-center gap-0.5 rounded-md border border-teal-500/35 bg-teal-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 disabled:opacity-40 transition-colors"
-                                title="恢复到 AI 参谋决策池"
+                                title="恢复到深度研判决策池"
                               >
                                 {updatingObsId === it.jobId ? (
                                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1987,7 +1881,7 @@ export default function AiAdvisorPanel({
                     className="mx-auto h-28 w-auto object-contain opacity-95"
                   />
                 </div>
-                <p className="celadon-serif text-sm font-medium text-foreground/85">请从左侧选择一个岗位查看 AI 参谋作战档案</p>
+                <p className="celadon-serif text-sm font-medium text-foreground/85">请从左侧选择一个岗位查看深度研判作战档案</p>
                 <p className="whale-only text-xs text-muted-foreground">小本本已摊开，点选任意岗位让大肥鱼为你深挖底细~</p>
               </div>
             ) : (
@@ -3124,528 +3018,45 @@ export default function AiAdvisorPanel({
                     )}
                   </div>
                 ) : (
-                  /* ==================== Stage 3：一岗一策「简历微调与导出」（已打通简历中心母版与落盘闭环） ==================== */
                   (() => {
-                    const masterResumes = centerResumes.filter((r) => (r.resumeKind || "MASTER") !== "TAILORED")
-                    const savedJobTailored = centerResumes.find(
-                      (r) =>
-                        r.resumeKind === "TAILORED" &&
-                        r.targetJobId === selectedPoolItem.jobId &&
-                        (r.targetTrackId ?? null) === effectiveTrackId &&
-                        (!r.targetPlatform || r.targetPlatform.toLowerCase() === platform.toLowerCase())
-                    )
-                    return (
-                  <div className="space-y-4">
-                    {/* 简历中心已落盘联动状态条 */}
-                    {savedJobTailored && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/35 bg-violet-500/[0.07] px-3.5 py-2.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-2 text-violet-900 dark:text-violet-200">
-                          <FileCheck2 className="h-4 w-4 text-violet-600 shrink-0" />
-                          <span className="font-semibold">
-                            已同步至简历中心{' '}
-                            <Tooltip content="点击前往「简历中心」查看完整优化看板">
-                              <Link
-                                href={`/resumes?resumeId=${savedJobTailored.id}`}
-                                className="inline-block underline decoration-violet-400/60 underline-offset-2 hover:text-violet-700 dark:hover:text-violet-100 privacy-mask-strong"
-                              >
-                                《{savedJobTailored.title}》
-                              </Link>
-                            </Tooltip>
-                          </span>
-                          <span className="rounded-full bg-white/80 dark:bg-black/25 px-2 py-0.2 text-[10.5px] font-medium">
-                            {savedJobTailored.hasImageResume
-                              ? platformDesc.supportsImageResume
-                                ? "含 Boss 图片简历"
-                                : "含配套图片简历"
-                              : "暂未配图"}
-                          </span>
-                          {savedJobTailored.imagePredatesSuggestion && (
-                            <span className="text-amber-800 dark:text-amber-300">建议已更新，若已修改简历请重新上传定稿图。</span>
-                          )}
-                          {platformDesc.deliveryMode === "CHAT_GREETING" && (
-                            <span className="text-[11px] opacity-80">（打招呼弹窗自动优先匹配）</span>
-                          )}
+                    const record = centerResumes.find(r=>r.resumeKind==="TAILORED" && r.defaultForJob!==false &&
+                      r.targetJobId===selectedPoolItem.jobId && r.targetTrackId===effectiveTrackId && r.targetPlatform===platform)
+                    const pack=report.resumeTailor
+                    const id=record?.id ?? pack?.savedResumeId
+                    const pending=record?.hasPendingCandidate ?? pack?.pending
+                    const outdated = Boolean(pack?.savedResumeId && record && (pack.savedResumeId!==record.id || pack.updatedAt!==record.updatedAt))
+                    return <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <h3 className="text-base font-semibold">{pending?'候选简历 · 待采纳':id?'当前定稿':pack?'历史优化建议':'为这个岗位定制简历'}</h3>
+                          <p className="text-xs text-muted-foreground">和简历中心共用一份记录。确认采纳后才会用于投递。</p>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              void handlePrintCenterTailored(
-                                savedJobTailored.id,
-                                savedJobTailored.title || selectedPoolItem.jobName || "岗位定制简历"
-                              )
-                            }
-                            className="h-7 px-2 text-[11px] bg-white dark:bg-black/25 border-violet-500/40 text-violet-700 dark:text-violet-200"
-                          >
-                            <Printer className="mr-1 h-3 w-3" />
-                            打印 / 存 PDF
-                          </Button>
-                        </div>
+                        {id && <Button size="sm" asChild><Link href={'/resumes?resumeId='+id}><FileCheck2/>{pending?'核对并采纳':'打开简历中心'}</Link></Button>}
                       </div>
-                    )}
-
-                    {!report.resumeTailor ? (
-                      <div className="rounded-2xl border-2 border-dashed border-teal-400/55 bg-gradient-to-br from-teal-500/[0.06] to-emerald-500/[0.04] p-8 text-center space-y-4">
-                        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-600/15 text-teal-600 dark:text-teal-300">
-                          <PenLine className="h-6 w-6" />
-                        </div>
-                        <div className="space-y-1.5 max-w-xl mx-auto">
-                          <h3 className="text-base font-bold text-foreground inline-flex items-center justify-center gap-1.5">
-                            <span>一岗一策：为「{selectedPoolItem.jobName}」生成专属简历优化方案</span>
-                            <InfoTip
-                              maxWidth={360}
-                              content="零编造约束，投递前请对照原简历复核。支持自由选择「简历中心」的任意母版，结合目标岗位 JD 和 Stage 1 研判要点生成定制简历，并可一键存入简历中心与生成 Boss 图片简历。"
-                            />
-                          </h3>
-                          <p className="text-xs text-muted-foreground">
-                            零编造原则 · 缺数据处以 <code className="rounded bg-slate-100 dark:bg-white/10 px-1 py-0.5 text-[11px]">[待补充真实数据]</code> 占位，生成后可一键存入简历中心。
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap justify-center gap-2 text-[11.5px]">
-                          {[
-                            "自由选用简历中心母版",
-                            "JD 关键词命中 / 突出 / 缺口矩阵",
-                            "原表述 → 建议改写逐条对照",
-                            "一键存入简历中心 & 渲染图片简历",
-                          ].map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-full border border-teal-500/25 bg-white/85 dark:bg-white/5 px-3 py-1 font-medium text-teal-800 dark:text-teal-300"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-
-                        {masterResumes.length > 0 && (
-                          <div className="mx-auto flex max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-teal-500/25 bg-white/90 dark:bg-[#141a26] px-3 py-2 text-xs">
-                            <span className="font-medium text-foreground shrink-0">选用简历母版：</span>
-                            <select
-                              value={selectedTailorResumeId ?? ""}
-                              onChange={(e) =>
-                                setSelectedTailorResumeId(e.target.value ? Number(e.target.value) : null)
-                              }
-                              className="h-7 flex-1 min-w-[180px] rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0d111a] px-2 text-xs text-foreground privacy-mask-strong"
-                            >
-                              <option value="">跟随当前方向绑定母版</option>
-                              {masterResumes.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.title || r.fileName}（{r.fileExt.toUpperCase()}
-                                  {r.active ? " · 默认" : ""}）
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center justify-center gap-2.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={generatingTailor || !aiConfigured}
-                            onClick={() => requestGenerateResumeTailor(selectedPoolItem.jobId, false)}
-                            className="h-9 px-5 text-xs bg-primary hover:bg-primary/90 text-primary-foreground"
-                          >
-                            {generatingTailor ? (
-                              <>
-                                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                                正在生成一岗一策简历优化方案（约 10–25 秒）...
-                              </>
-                            ) : (
-                              <>
-                                <Sparkles className="mr-1.5 h-4 w-4" />
-                                立即生成专属简历优化方案
-                              </>
-                            )}
-                          </Button>
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select aria-label="来源母版" disabled={privacyMode} value={selectedTailorResumeId ?? ""}
+                          onChange={e=>setSelectedTailorResumeId(e.target.value?Number(e.target.value):null)}
+                          className="privacy-mask-strong max-w-[230px] rounded-lg border border-input bg-card px-3 py-2 text-xs">
+                          <option value="">跟随当前方向绑定母版</option>
+                          {centerResumes.filter(r=>r.resumeKind!=="TAILORED").map(r=><option key={r.id} value={r.id}>{r.title}</option>)}
+                        </select>
+                        <Button size="sm" variant={id?'secondary':'default'} disabled={generatingTailor||!aiConfigured}
+                          onClick={()=>void requestGenerateResumeTailor(selectedPoolItem.jobId,Boolean(pack||record))}>
+                          {generatingTailor?<Loader2 className="animate-spin"/>:<RefreshCw/>}{pack||record?'重新生成候选稿':'生成候选稿'}
+                        </Button>
                       </div>
-                    ) : (
-                      <>
-                        {/* Stage 3 顶部工具条 */}
-                        <div className="rounded-2xl border border-teal-500/30 bg-teal-500/[0.06] px-4 py-3 space-y-2.5 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-bold text-teal-900 dark:text-teal-200">
-                                  一岗一策简历优化草稿已保存
-                                </span>
-                                {report.resumeTailor.sourceResumeTitle && (
-                                  <span className="rounded-full border border-teal-500/30 bg-white/80 dark:bg-black/20 px-2 py-0.5 text-[10.5px] font-medium text-teal-800 dark:text-teal-200 privacy-mask-strong">
-                                    母版：{report.resumeTailor.sourceResumeTitle}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-muted-foreground tabular-nums">
-                                {report.resumeTailor.modelUsed ? `模型：${report.resumeTailor.modelUsed} · ` : ""}
-                                生成于 {formatDateTime(report.resumeTailor.generatedAt)}
-                              </div>
-                              {report.resumeTailor.stale && (
-                                <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                                  简历母版、岗位信息或研判依据已更新。重新生成后可导出。
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              {masterResumes.length > 0 && (
-                                <select
-                                  value={selectedTailorResumeId ?? ""}
-                                  onChange={(e) =>
-                                    setSelectedTailorResumeId(e.target.value ? Number(e.target.value) : null)
-                                  }
-                                  title="切换简历母版后点「重新生成」"
-                                  className="h-8 max-w-[190px] rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#141a26] px-2 text-xs text-foreground privacy-mask-strong"
-                                >
-                                  <option value="">跟随当前方向绑定母版</option>
-                                  {masterResumes.map((r) => (
-                                    <option key={r.id} value={r.id}>
-                                      母版：{r.title || r.fileName}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={generatingTailor}
-                                onClick={() => requestGenerateResumeTailor(selectedPoolItem.jobId, true)}
-                                className="h-8 text-xs bg-white dark:bg-black/20"
-                              >
-                                {generatingTailor ? (
-                                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="mr-1 h-3.5 w-3.5" />
-                                )}
-                                重新生成
-                              </Button>
-                            </div>
-                          </div>
-
-                          {/* 存入简历中心闭环栏 + 导出按钮 */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-teal-500/20 pt-2.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={savingTailoredToCenter}
-                                onClick={() => void handleSaveStage3ToResumeCenter()}
-                                className="h-8 text-xs bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
-                              >
-                                {savingTailoredToCenter ? (
-                                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <FileCheck2 className="mr-1.5 h-3.5 w-3.5" />
-                                )}
-                                {savedJobTailored ? "更新简历中心优化方案" : "一键存入简历中心（AI 简历优化）"}
-                              </Button>
-                              <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer select-none">
-                                <input
-                                  type="checkbox"
-                                  checked={saveTailoredWithImage}
-                                  onChange={(e) => setSaveTailoredWithImage(e.target.checked)}
-                                  className="h-3.5 w-3.5 rounded accent-teal-600"
-                                />
-                                <span>同步生成 Boss 图片简历</span>
-                              </label>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {report.resumeTailor.tailoredResumeMarkdown && (
-                                <>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    onClick={() => {
-                                      const error = printTailoredResumeMarkdown(
-                                        `定制简历_${selectedPoolItem.companyName || "公司"}_${selectedPoolItem.jobName || selectedPoolItem.jobId}`,
-                                        report.resumeTailor!.tailoredResumeMarkdown!
-                                      )
-                                      if (error) setNotice({ success: false, text: error })
-                                    }}
-                                    className="h-8 text-xs bg-teal-600 hover:bg-teal-700 text-white"
-                                  >
-                                    <Printer className="mr-1 h-3.5 w-3.5" />
-                                    打印 / 存 PDF
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() =>
-                                      void downloadMarkdown(
-                                        `定制简历_${selectedPoolItem.companyName || "公司"}_${selectedPoolItem.jobName || selectedPoolItem.jobId}.md`,
-                                        report.resumeTailor!.tailoredResumeMarkdown!,
-                                        true
-                                      )
-                                    }
-                                    className="h-8 text-xs bg-white dark:bg-black/20 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                                  >
-                                    <FileText className="mr-1 h-3.5 w-3.5" />
-                                    导出 .md
-                                  </Button>
-                                </>
-                              )}
-                              {report.resumeTailor.markdownExport && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => copyText("tailor_md", report.resumeTailor!.markdownExport!)}
-                                  className="h-8 text-xs bg-white dark:bg-black/20"
-                                >
-                                  {copiedKey === "tailor_md" ? (
-                                    <Check className="mr-1 h-3.5 w-3.5 text-emerald-500" />
-                                  ) : (
-                                    <Copy className="mr-1 h-3.5 w-3.5" />
-                                  )}
-                                  {copiedKey === "tailor_md" ? "已复制方案" : "复制微调方案"}
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* 1. 定制投递定位 + 个人优势总结 + 前置排序 */}
-                        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                          <div className="xl:col-span-7 rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-foreground">
-                                1. 定制投递定位与「个人优势 / 总结」草稿
-                              </span>
-                              {report.resumeTailor.tailoredSummary && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    copyText(
-                                      "tailor_summary",
-                                      [report.resumeTailor?.targetPositioning, report.resumeTailor?.tailoredSummary]
-                                        .filter(Boolean)
-                                        .join("\n\n")
-                                    )
-                                  }
-                                  className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  {copiedKey === "tailor_summary" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                  {copiedKey === "tailor_summary" ? "已复制" : "复制定位与总结"}
-                                </button>
-                              )}
-                            </div>
-                            {report.resumeTailor.targetPositioning && (
-                              <div className="rounded-xl border border-teal-500/25 bg-teal-500/[0.06] px-3 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200">
-                                简历主标题定位：{report.resumeTailor.targetPositioning}
-                              </div>
-                            )}
-                            {report.resumeTailor.tailoredSummary && (
-                              <p className="rounded-xl bg-slate-50 dark:bg-white/[0.04] p-3 text-xs leading-6 text-foreground/90 whitespace-pre-wrap privacy-mask-strong">
-                                {report.resumeTailor.tailoredSummary}
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="xl:col-span-5 rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2.5">
-                            <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                              <ListOrdered className="h-3.5 w-3.5 text-teal-600" />
-                              2. 建议简历前置展示顺序
-                            </div>
-                            {report.resumeTailor.priorityOrder && report.resumeTailor.priorityOrder.length > 0 ? (
-                              <ol className="space-y-2 text-xs">
-                                {report.resumeTailor.priorityOrder.map((step, i) => (
-                                  <li
-                                    key={i}
-                                    className="flex items-start gap-2 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.03] px-3 py-2 leading-5 text-foreground/90"
-                                  >
-                                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-teal-600 text-[10px] font-bold text-white">
-                                      {i + 1}
-                                    </span>
-                                    <span>{step}</span>
-                                  </li>
-                                ))}
-                              </ol>
-                            ) : (
-                              <p className="text-xs text-muted-foreground">按当前简历主线顺序即可，重点突出下方改写条目。</p>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* 3. JD 核心关键词对齐矩阵 */}
-                        {report.resumeTailor.keywordAlignments && report.resumeTailor.keywordAlignments.length > 0 && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                                <Tag className="h-3.5 w-3.5 text-teal-600" />
-                                3. JD 核心关键词对齐矩阵
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold">
-                                <span className="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5">
-                                  已命中 {report.resumeTailor.keywordAlignments.filter((k) => k.status === "MATCHED").length}
-                                </span>
-                                <span className="rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 px-2 py-0.5">
-                                  建议突出{" "}
-                                  {
-                                    report.resumeTailor.keywordAlignments.filter(
-                                      (k) => k.status !== "MATCHED" && k.status !== "GAP"
-                                    ).length
-                                  }
-                                </span>
-                                <span className="rounded-full bg-rose-500/12 text-rose-700 dark:text-rose-300 px-2 py-0.5">
-                                  真实缺口·勿虚构{" "}
-                                  {report.resumeTailor.keywordAlignments.filter((k) => k.status === "GAP").length}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                              {report.resumeTailor.keywordAlignments.map((kw, i) => {
-                                const isMatched = kw.status === "MATCHED"
-                                const isGap = kw.status === "GAP"
-                                const badgeCls = isMatched
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                                  : isGap
-                                  ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30"
-                                  : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30"
-                                const statusText = isMatched ? "已命中" : isGap ? "真实缺口·勿虚构" : "建议突出"
-                                return (
-                                  <div
-                                    key={i}
-                                    className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.03] px-3 py-2.5 text-xs space-y-1"
-                                  >
-                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                      <span className="font-bold text-foreground">{kw.keyword}</span>
-                                      <span className={`rounded border px-1.5 py-0.2 text-[10px] font-semibold ${badgeCls}`}>
-                                        {statusText}
-                                      </span>
-                                    </div>
-                                    {kw.actionHint && (
-                                      <div className="text-[11.5px] leading-5 text-muted-foreground">{kw.actionHint}</div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* 4. 经历与项目表述逐条微调对照 */}
-                        {report.resumeTailor.rewriteSuggestions && report.resumeTailor.rewriteSuggestions.length > 0 && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-3">
-                            <div className="text-xs font-bold text-foreground">
-                              4. 经历与项目表述逐条微调对照（严格锚定真实经历，缺失数据以占位符标出）
-                            </div>
-                            <div className="space-y-3">
-                              {report.resumeTailor.rewriteSuggestions.map((rw, i) => (
-                                <div
-                                  key={i}
-                                  className="rounded-xl border border-teal-500/25 bg-teal-500/[0.03] p-3.5 space-y-2.5 text-xs"
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="inline-flex flex-wrap items-center gap-1.5 font-bold text-teal-900 dark:text-teal-200">
-                                      <span className="rounded bg-teal-600/15 px-1.5 py-0.5 text-[10.5px] text-teal-700 dark:text-teal-300">
-                                        {rw.section || "项目经历"}
-                                      </span>
-                                      {rw.projectName && (
-                                        <span className="rounded bg-emerald-600/15 px-1.5 py-0.5 text-[10.5px] text-emerald-800 dark:text-emerald-200 privacy-mask-strong">
-                                          锚定项目：{rw.projectName}
-                                        </span>
-                                      )}
-                                      改写建议 #{i + 1}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => copyText(`rw_${i}`, rw.suggestedRewrite)}
-                                      className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      {copiedKey === `rw_${i}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                      {copiedKey === `rw_${i}` ? "已复制改写" : "复制改写"}
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-slate-200/80 dark:border-white/10 p-2.5 space-y-1">
-                                      <div className="text-[10.5px] font-semibold text-muted-foreground">当前侧重 / 原表述</div>
-                                      <div className="text-[11.5px] leading-5 text-foreground/80 whitespace-pre-wrap privacy-mask-strong">
-                                        {rw.originalFocus || "原简历相关描述偏泛，建议按右侧聚焦改写"}
-                                      </div>
-                                    </div>
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-teal-500/30 p-2.5 space-y-1">
-                                      <div className="text-[10.5px] font-semibold text-teal-700 dark:text-teal-300">
-                                        建议改写草稿
-                                      </div>
-                                      <div className="text-[11.5px] leading-5 text-foreground whitespace-pre-wrap privacy-mask-strong">
-                                        {rw.suggestedRewrite}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {rw.rationale && (
-                                    <div className="text-[11px] text-muted-foreground">
-                                      <strong className="text-foreground/80">改写意图：</strong>
-                                      {rw.rationale}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* 5. 建议弱化 / 精简的非核心内容 */}
-                        {report.resumeTailor.trimSuggestions && report.resumeTailor.trimSuggestions.length > 0 && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2.5 text-xs">
-                            <div className="flex items-center gap-1.5 font-bold text-foreground">
-                              <Scissors className="h-3.5 w-3.5 text-slate-500" />
-                              5. 建议弱化或精简的非核心内容（提升 HR 15 秒扫读信噪比）
-                            </div>
-                            <ul className="space-y-1.5">
-                              {report.resumeTailor.trimSuggestions.map((trim, i) => (
-                                <li
-                                  key={i}
-                                  className="rounded-lg bg-slate-50 dark:bg-white/[0.04] px-3 py-2 text-[11.5px] leading-5 text-foreground/85"
-                                >
-                                  • {trim}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {/* 6. R3 岗位定制版完整简历预览与纯净打印导出 */}
-                        {report.resumeTailor.tailoredResumeMarkdown && (
-                          <details className="rounded-2xl border border-emerald-500/30 bg-white dark:bg-[#171d29] p-4 text-xs group">
-                            <summary className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none list-none">
-                              <div className="flex items-center gap-2 font-bold text-foreground">
-                                <FileText className="h-3.5 w-3.5 text-emerald-600" />
-                                <span>6. 合并微调后的岗位定制版简历预览（零编造合成）</span>
-                                <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                                  点击展开预览
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    copyText("tailored_resume_md", report.resumeTailor!.tailoredResumeMarkdown!)
-                                  }
-                                  className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline inline-flex items-center gap-1"
-                                >
-                                  {copiedKey === "tailored_resume_md" ? (
-                                    <Check className="h-3 w-3" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                  {copiedKey === "tailored_resume_md" ? "已复制定制简历" : "复制定制简历"}
-                                </button>
-                              </div>
-                            </summary>
-                            <div className="mt-3 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/75 dark:bg-black/25 p-3.5 max-h-96 overflow-y-auto whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-foreground/90 privacy-mask-strong">
-                              {report.resumeTailor.tailoredResumeMarkdown}
-                            </div>
-                          </details>
-                        )}
-                      </>
-                    )}
-                  </div>
-                    )
+                      {record?.imagePredatesSuggestion && <p className="text-xs text-amber-800 dark:text-amber-200">配套图片可能早于正文，请核对后再投递。</p>}
+                      {pack?.stale && <p className="text-xs text-amber-800 dark:text-amber-200">生成依据已变化，以下内容仅供参考。</p>}
+                      {outdated && <p className="text-sm text-muted-foreground">简历中心已有更新，请打开最新版本核对。</p>}
+                      {pack && !outdated && <div className="privacy-mask-strong break-words rounded-xl border border-border bg-card p-5 text-sm leading-7">
+                        <ResumeMarkdownPreview markdown={pack.tailoredResumeMarkdown || pack.markdownExport || pack.tailoredSummary || ""}/>
+                      </div>}
+                      {!outdated && pack?.rewriteSuggestions?.length ? <details className="rounded-xl border border-border bg-card p-4 text-sm">
+                        <summary className="cursor-pointer">查看优化依据</summary>
+                        <div className="privacy-mask mt-3 space-y-3">{pack.rewriteSuggestions.map((rw,i)=>
+                          <div key={i}><p>{rw.suggestedRewrite}</p><p className="text-xs text-muted-foreground">{rw.rationale}</p></div>)}</div>
+                      </details>:null}
+                    </div>
                   })()
                 )}
               </>
@@ -3701,7 +3112,7 @@ export default function AiAdvisorPanel({
         onCompanyNotesChanged={handleCompanyNotesChanged}
       />
 
-      {/* AI 参谋高级提示词设置弹窗（不离开当前报告即可查看/微调 Stage 1 & Stage 2 提示词） */}
+      {/* 深度研判高级提示词设置弹窗（不离开当前报告即可查看/微调 Stage 1 & Stage 2 提示词） */}
       <AiAdvisorPromptSettingsModal
         platform={platform}
         open={showPromptSettings}

@@ -686,161 +686,6 @@ class ResumeCenterTest {
     }
 
     @Test
-    void r3TailoredResumeMarkdownAnchorsStructuredProjectsAndNeverFabricatesGapSkills() {
-        BossJobDataEntity job = new BossJobDataEntity();
-        job.setCompanyName("星澜智能");
-        job.setJobName("AI 应用开发工程师");
-
-        PreferenceProfileDto profile = PreferenceProfileDto.builder()
-                .userDegree("本科")
-                .homeCity("南宁")
-                .coreSkills(List.of("MySQL", "Java", "RAG"))
-                .bonusSkills(List.of("Docker", "React"))
-                .build();
-
-        List<ParsedResumeProjectDto> structuredProjects = List.of(
-                ParsedResumeProjectDto.builder()
-                        .name("传统后台管理系统")
-                        .period("2021.05 - 2022.08")
-                        .role("后端开发")
-                        .techStack(List.of("Java", "MySQL"))
-                        .highlights(List.of("负责内部权限与报表模块维护"))
-                        .build(),
-                ParsedResumeProjectDto.builder()
-                        .name("择栖智能岗位研判引擎")
-                        .period("2024.01 - 2025.03")
-                        .role("核心架构与开发")
-                        .techStack(List.of("Java", "RAG", "Docker"))
-                        .highlights(List.of("构建本地优先的 10 维匹配与证据溯源流水线"))
-                        .build()
-        );
-
-        ResumeTailorPackDto pack = ResumeTailorPackDto.builder()
-                .targetPositioning("AI 应用与 RAG 工程化开发工程师")
-                .tailoredSummary("具备扎实 Java 工程化与 RAG 落地经验，擅长构建低延迟、可溯源的 AI 应用闭环。")
-                .keywordAlignments(List.of(
-                        ResumeKeywordAlignmentDto.builder().keyword("RAG").status("MATCHED").actionHint("已命中").build(),
-                        ResumeKeywordAlignmentDto.builder().keyword("Docker").status("EMPHASIZE").actionHint("建议前置").build(),
-                        ResumeKeywordAlignmentDto.builder().keyword("C++内核开发").status("GAP").actionHint("真实缺口严禁虚构").build()
-                ))
-                .rewriteSuggestions(List.of(
-                        ResumeRewriteItemDto.builder()
-                                .section("项目经历")
-                                .projectName("择栖智能岗位研判引擎")
-                                .originalFocus("构建本地匹配流水线")
-                                .suggestedRewrite("主导择栖 AI 研判与 RAG 证据溯源引擎落地，覆盖 10 维打分与防幻觉校验（[待补充真实数据，如：日均处理岗位数]）。")
-                                .rationale("直接命中 JD 的 RAG 工程化诉求")
-                                .build()
-                ))
-                .build();
-
-        String tailoredMd = AiDeepAnalysisService.buildTailoredResumeMarkdown(
-                job,
-                profile,
-                "教育背景：本科 计算机科学（2017 - 2021）",
-                pack,
-                structuredProjects
-        );
-
-        assertTrue(tailoredMd.contains("# 个人简历 · AI 应用与 RAG 工程化开发工程师"));
-        assertTrue(tailoredMd.contains("## 核心项目经历"));
-        assertTrue(tailoredMd.contains("主导择栖 AI 研判与 RAG 证据溯源引擎落地"));
-        assertTrue(tailoredMd.contains("教育背景：本科 计算机科学（2017 - 2021）"));
-        // 定制版完整简历必须纯净可投，不得混入内部批注、修改建议提示或母版重复底稿
-        assertFalse(tailoredMd.contains("定制优化表述"));
-        assertFalse(tailoredMd.contains("请合并至对应履历位置"));
-        assertFalse(tailoredMd.contains("母版已脱敏底稿"));
-        assertFalse(tailoredMd.contains("投递前请补回"));
-        assertFalse(tailoredMd.contains("目标岗位：星澜智能"));
-        // 命中锚定改写的项目必须排在无关项目之前
-        assertTrue(
-                tailoredMd.indexOf("择栖智能岗位研判引擎") < tailoredMd.indexOf("传统后台管理系统"),
-                "被 Stage 3 锚定改写的真实项目应自动前置展示"
-        );
-        // 真实技能按 JD 命中前置，绝不把 GAP 缺口词编造进核心技能
-        int skillsIdx = tailoredMd.indexOf("## 核心技能");
-        int projectsIdx = tailoredMd.indexOf("## 核心项目经历");
-        String skillsSection = tailoredMd.substring(skillsIdx, projectsIdx);
-        assertTrue(skillsSection.indexOf("RAG") < skillsSection.indexOf("MySQL"));
-        assertFalse(skillsSection.contains("C++内核开发"), "严禁将 GAP 真实缺口编造进定制简历技能栏");
-    }
-
-    @Test
-    void buildTailoredResumeMarkdownStripsAdviceToneWhilePreservingRealDataPlaceholders() {
-        BossJobDataEntity job = new BossJobDataEntity();
-        job.setJobName("运维工程师（长期夜班+可居家办公）");
-        job.setCompanyName("某数科");
-
-        PreferenceProfileDto profile = PreferenceProfileDto.builder()
-                .homeCity("成都")
-                .coreSkills(List.of("Linux", "Shell", "Zabbix"))
-                .build();
-
-        List<ParsedResumeProjectDto> projects = List.of(
-                ParsedResumeProjectDto.builder()
-                        .name("Jenkins CI/CD 流水线")
-                        .role("运维工程师")
-                        .period("2026.11-2026.12")
-                        .techStack(List.of("Jenkins", "Ansible", "Docker"))
-                        .highlights(List.of("用Docker容器化部署Jenkins"))
-                        .build(),
-                ParsedResumeProjectDto.builder()
-                        .name("神农监控平台")
-                        .role("监控平台运维")
-                        .period("2023.08-2026.11")
-                        .highlights(List.of("负责告警研判", "建议团队引入自动化巡检脚本并主导落地"))
-                        .build()
-        );
-
-        ResumeTailorPackDto pack = ResumeTailorPackDto.builder()
-                .targetPositioning("3年监控值守运维工程师")
-                .tailoredSummary("建议开篇直接突出核心卖点：“3年运维经验，熟悉 Zabbix 与 Prometheus 监控体系，可胜任长期夜班与异地居家值守。”")
-                .rewriteSuggestions(List.of(
-                        ResumeRewriteItemDto.builder()
-                                .section("个人优势")
-                                .projectName("")
-                                .suggestedRewrite("建议在第一句先写明硬性条件：“3年运维经验，可长期固定夜班并异地居家办公”；最后一行写“可独立阅读英文技术文档（[待补充真实数据，如：英语四级/六级成绩]）”。")
-                                .build(),
-                        ResumeRewriteItemDto.builder()
-                                .section("核心技能")
-                                .projectName("")
-                                .suggestedRewrite("建议按JD顺序重排为六组：【Linux与Shell】日常运维与脚本巡检（[待补充真实数据，如：CentOS版本]）；【监控】Zabbix/Prometheus+Grafana——按真实掌握程度如实写，勿夸大。")
-                                .build(),
-                        ResumeRewriteItemDto.builder()
-                                .section("项目经历")
-                                .projectName("Jenkins CI/CD 流水线")
-                                .suggestedRewrite("建议保留流水线阶段，并补一句回滚结论：“- 标准化发布与回滚：参数化构建控制发布版本，可回退至任意历史版本；[待补充真实数据，如：单次发布耗时]”，Ansible部分点明“批量执行playbook推送jar并拉起服务”，对齐JD“Ansible批量执行”。")
-                                .build(),
-                        ResumeRewriteItemDto.builder()
-                                .section("项目经历")
-                                .projectName("神农监控平台")
-                                .suggestedRewrite("建议改写结果导向：“- 独立承担夜班监控值守，覆盖20+政务云项目，日均研判告警200+条；[待补充真实数据，如：夜间响应时长]”，收敛策略合并为子项并精简，避免与“值守”主线并列。")
-                                .build()
-                ))
-                .build();
-
-        String md = AiDeepAnalysisService.buildTailoredResumeMarkdown(job, profile, "", pack, projects);
-        assertFalse(md.contains("建议开篇直接突出"), "AI 生成的 tailoredSummary 指导前缀也应一并净化：\n" + md);
-        assertTrue(md.contains("3年运维经验，熟悉 Zabbix 与 Prometheus 监控体系，可胜任长期夜班与异地居家值守。"), md);
-        assertTrue(md.contains("建议团队引入自动化巡检脚本并主导落地"), "母版中用户真实履历包含“建议”二字不得被误删：\n" + md);
-        assertFalse(md.contains("- 建议在第一句"), "导出定制简历不得夹带 AI 改写指导口吻：\n" + md);
-        assertFalse(md.contains("- 建议按JD"), "导出定制简历不得夹带 AI 改写指导口吻：\n" + md);
-        assertFalse(md.contains("- 建议保留"), "导出定制简历不得夹带 AI 改写指导口吻：\n" + md);
-        assertFalse(md.contains("- 建议改写"), "导出定制简历不得夹带 AI 改写指导口吻：\n" + md);
-        assertFalse(md.contains("对齐JD"), "不得保留“对齐JD”元指导语：\n" + md);
-        assertFalse(md.contains("按真实掌握程度如实写"), "不得保留尾部编辑提醒：\n" + md);
-        assertFalse(md.contains("避免与“值守”主线并列"), "不得保留结构调整批注：\n" + md);
-        assertTrue(md.contains("3年运维经验，可长期固定夜班并异地居家办公"), md);
-        assertTrue(md.contains("【Linux与Shell】日常运维与脚本巡检"), md);
-        assertTrue(md.contains("标准化发布与回滚：参数化构建控制发布版本"), md);
-        assertTrue(md.contains("批量执行playbook推送jar并拉起服务"), md);
-        assertTrue(md.contains("独立承担夜班监控值守，覆盖20+政务云项目"), md);
-        assertTrue(md.contains("[待补充真实数据，如：英语四级/六级成绩]"), "零编造占位符必须完整保留");
-        assertTrue(md.contains("[待补充真实数据，如：单次发布耗时]"), "零编造占位符必须完整保留");
-        assertTrue(md.contains("[待补充真实数据，如：夜间响应时长]"), "零编造占位符必须完整保留");
-    }
-
-    @Test
     void unifiedResumePackAndResolutionServiceIsolatesPerResumeImageAndGreetingAcrossPriorities() throws Exception {
         Path dbFile = tempDir.resolve("resume_resolution.db");
         SQLiteDataSource ds = new SQLiteDataSource();
@@ -1000,6 +845,12 @@ class ResumeCenterTest {
         var selection = explicitSnap.preview().selection();
         assertArrayEquals(Files.readAllBytes(explicitSnap.imagePath()), explicitSnap.confirmPreview(selection, true));
         assertThrows(IllegalArgumentException.class, () -> platformSnap.confirmPreview(selection, true));
+        var stale = new ResumeResolutionService.ResolvedResumeSnapshot(id2,explicitSnap.title(),explicitSnap.source(),
+                "已改正文",null,null,explicitSnap.trackId(),explicitSnap.imagePath(),explicitSnap.imageUrl(),List.of(),true);
+        assertEquals(selection.imageSha256(),stale.preview().selection().imageSha256());
+        assertThrows(IllegalArgumentException.class, () -> stale.confirmPreview(selection,true));
+        assertNull(stale.confirmPreview(selection,false));
+        assertArrayEquals(Files.readAllBytes(explicitSnap.imagePath()),stale.confirmPreview(stale.preview().selection(),true));
         assertNotNull(explicitSnap.imagePath());
         assertTrue(explicitSnap.imagePath().toString().contains(id2 + java.io.File.separator + "image."));
         assertNotEquals(platformSnap.imagePath(), explicitSnap.imagePath(), "两份简历必须使用各自独立图片路径");
@@ -1200,7 +1051,7 @@ class ResumeCenterTest {
         assertEquals(1, tailorOut.getRewriteSuggestions().size());
         assertEquals(3, tailorOut.getKeywordAlignments().size());
 
-        // 6. 生成即自动落盘：无需二次点击保存，刷新/读取详情可直接恢复完整结构化优化建议看板
+        // 候选持久化但不能提前参与投递。只有显式采纳后才有定稿。
         Long tailoredId = tailorOut.getSavedResumeId();
         assertNotNull(tailoredId, "生成岗位优化建议后必须自动落盘并返回 savedResumeId");
         var persistedDetail = resumeService.getResumeDetail(tailoredId);
@@ -1208,8 +1059,13 @@ class ResumeCenterTest {
         assertEquals(999L, persistedDetail.resume().getTargetJobId());
         assertTrue(persistedDetail.resume().isHasTailorReport());
         assertEquals(1, persistedDetail.resume().getRewriteCount());
-        assertNotNull(persistedDetail.tailorReport(), "详情接口必须完整恢复已持久化的结构化优化建议报告");
-        assertEquals(3, persistedDetail.tailorReport().getKeywordAlignments().size());
+        assertNull(persistedDetail.tailorReport());
+        assertFalse(persistedDetail.resume().isHasAccepted());
+        assertNotNull(persistedDetail.resume().getPendingCandidate());
+        assertNull(resumeService.findTailoredResumeForJob("boss",999L));
+        var accepted = resumeService.changeTailored(tailoredId, "accept",
+                version(persistedDetail.resume().getUpdatedAt()));
+        assertEquals(3, accepted.tailorReport().getKeywordAlignments().size());
         assertFalse(persistedDetail.resume().isTailorStale());
         String currentJd = mockJob.getJobDescription();
         mockJob.setJobDescription(currentJd + " 日常直播需要英文沟通。");
@@ -1328,8 +1184,7 @@ class ResumeCenterTest {
     }
 
     @Test
-    void resumeCenterTailorSynthesizesCompleteResumeForNewAndLegacyChecklistRecords() throws Exception {
-        // 1. 当模型仅返回结构化改写建议（不含 tailoredMarkdown）时，后端零编造合成为完整定制版简历而非仅输出建议清单
+    void legacyChecklistIsReadOnlyAndContactHydrationStaysLocal() throws Exception {
         var draft = ParsedResumeDraftDto.builder()
                 .userDegree("本科")
                 .homeCity("上海")
@@ -1365,119 +1220,7 @@ class ResumeCenterTest {
                 ))
                 .build();
 
-        String synthesized = ResumeTailorService.buildSynthesizedTailoredResumeMarkdown(
-                report, draft, draft.getStructuredMarkdown());
-        assertFalse(ResumeTailorService.isChecklistOnlyMarkdown(synthesized));
-        assertTrue(synthesized.contains("# 个人简历 · 高并发交易与中台架构方向 Java 工程师"));
-        assertTrue(synthesized.contains("订单中台重构"));
-        assertTrue(synthesized.contains("Redis 热点缓存治理"));
-        assertTrue(synthesized.contains("上海大学 · 软件工程 本科"), "必须保留完整原简历教育与履历底稿");
-        assertFalse(synthesized.contains("Rust"), "真实缺口 GAP 词绝不可写入定制版技能栏");
-        assertFalse(synthesized.contains("母版已脱敏底稿"));
-        assertFalse(synthesized.contains("请合并至对应履历位置"));
-        assertFalse(synthesized.contains("定制优化表述"));
-
-        // 验证母版已有「个人优势」「核心技能」「项目经历」章节不会被整段重复拼到文末，只保留教育背景与工作经历
-        String richMasterMd = """
-                # 个人简历
-                ## 个人优势
-                旧版泛泛介绍
-                ## 核心技能
-                Java、MySQL
-                ## 工作经历
-                2022.07 - 至今 · 星云科技 · 后端开发工程师
-                - 负责核心交易链路稳定性治理
-                ## 项目经历
-                ### 订单中台重构
-                - 支撑日均 50 万订单稳定履约
-                ## 教育背景
-                上海大学 · 软件工程 本科（2018 - 2022）
-                """;
-        String cleanSynthesized = ResumeTailorService.buildSynthesizedTailoredResumeMarkdown(report, draft, richMasterMd);
-        assertTrue(cleanSynthesized.contains("星云科技 · 后端开发工程师"), "应保留母版未改写的工作经历");
-        assertTrue(cleanSynthesized.contains("上海大学 · 软件工程 本科"), "应保留母版教育背景");
-        assertFalse(cleanSynthesized.contains("旧版泛泛介绍"), "不应重复拼入已被定制版替换的旧个人优势");
-        assertEquals(1, cleanSynthesized.split("## 个人优势", -1).length - 1, "个人优势章节不得重复出现");
-        assertEquals(1, cleanSynthesized.split("## 核心技能", -1).length - 1, "核心技能章节不得重复出现");
-        assertFalse(cleanSynthesized.contains("支撑日均 50 万订单稳定履约"), "已被锚定改写覆盖的旧项目亮点不应重复并列");
-
-        // 1b. 非项目类改写（projectName 为空 / 工作经历 / 核心技能 / 未匹配项目名 / 无结构化项目）绝不可静默丢弃，
-        // 且母版顶部 `# [已脱敏姓名]` + 联系方式块绝不可泄漏到个人优势下方，长定位语自动折叠进副标题避免 H1 过长
-        var mixedReport = ResumeModels.ResumeTailorWorkbenchDto.builder()
-                .targetCompanyName("星云智创")
-                .targetJobTitle("Java 后端架构师")
-                .targetPositioning("面向高并发交易中台的 Java 后端架构师（擅长缓存治理、分库分表与高可用落地）")
-                .tailoredSummary("6 年高并发后端架构经验。")
-                .rewriteSuggestions(List.of(
-                        com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                                .section("工作经历")
-                                .projectName("")
-                                .originalFocus("负责核心交易链路稳定性治理")
-                                .suggestedRewrite("主导核心交易链路稳定性与容灾治理，保障大促高峰 99.99% 可用性。")
-                                .build(),
-                        com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                                .section("核心技能")
-                                .projectName("")
-                                .suggestedRewrite("精通 Redis 热点 Key 治理、MySQL 分库分表与高并发限流降级。")
-                                .build(),
-                        com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                                .section("项目经历")
-                                .projectName("未收录风控引擎")
-                                .suggestedRewrite("搭建实时风控规则引擎，规则热更新延迟控制在 200ms 内。")
-                                .build(),
-                        com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                                .section("")
-                                .projectName("")
-                                .suggestedRewrite("主导跨团队架构评审规范落地，故障平均恢复时间缩短 50%。")
-                                .build()
-                ))
-                .build();
-        String maskedHeaderMaster = """
-                # [已脱敏姓名]
-
-                电话：[已脱敏手机号] | 邮箱：[已脱敏邮箱] | 微信：[已脱敏微信]
-
-                ## 个人优势
-                旧版泛泛介绍
-
-                ## 工作经历
-                2022.07 - 至今 · 星云科技 · 后端开发工程师
-                - 负责核心交易链路稳定性治理
-                - 推动接口灰度发布体系落地
-
-                ## 教育背景
-                上海大学 · 软件工程 本科
-                """;
-        String mixedSynthesized = ResumeTailorService.buildSynthesizedTailoredResumeMarkdown(
-                mixedReport,
-                ParsedResumeDraftDto.builder().userDegree("本科").homeCity("上海").coreSkills(List.of("Java", "Redis")).build(),
-                maskedHeaderMaster
-        );
-        assertTrue(mixedSynthesized.startsWith("# 个人简历 · Java 后端架构师\n"), "超长定位语应折叠进副标题，H1 保持简洁单行");
-        assertTrue(mixedSynthesized.contains("核心定位：面向高并发交易中台的 Java 后端架构师"));
-        assertTrue(mixedSynthesized.contains("主导核心交易链路稳定性与容灾治理"), "工作经历类无 projectName 改写必须保留并合入工作经历");
-        assertFalse(mixedSynthesized.contains("负责核心交易链路稳定性治理"), "已被工作经历改写覆盖的原句不应重复保留");
-        assertTrue(mixedSynthesized.contains("推动接口灰度发布体系落地"), "未改写的工作经历要点必须保留");
-        assertTrue(mixedSynthesized.contains("精通 Redis 热点 Key 治理"), "核心技能类改写必须保留");
-        assertTrue(mixedSynthesized.contains("未收录风控引擎") && mixedSynthesized.contains("实时风控规则引擎"), "未匹配结构化项目的项目改写必须保留");
-        assertTrue(mixedSynthesized.contains("主导跨团队架构评审规范落地"), "空 section 且空 projectName 的改写必须保留在干净板块");
-        assertFalse(mixedSynthesized.contains("## [已脱敏姓名]"), "母版顶部姓名 H1 严禁降级泄漏到正文中间");
-        assertFalse(mixedSynthesized.contains("[已脱敏手机号]"), "母版顶部脱敏联系方式块严禁泄漏到正文中间");
-
-        var hydratedClean = UserResumeService.hydrateMarkdownForLocalRender(
-                mixedSynthesized,
-                ResumeModels.LocalContactHeaderDto.builder()
-                        .name("林知行").phone("13800138000").email("lin@example.com").wechat("wx_lin").city("上海").build()
-        );
-        assertTrue(hydratedClean.headerMetaItems().contains("林知行"), "正文干净无泄漏时姓名应稳定进入顶部 CONTACT_BAR");
-        assertTrue(hydratedClean.headerMetaItems().contains("电话：13800138000"));
-        assertTrue(hydratedClean.headerMetaItems().contains("邮箱：lin@example.com"));
-        assertTrue(hydratedClean.headerMetaItems().contains("微信：wx_lin"));
-
-        // 2. 历史仅存「建议清单」的定制记录在读取详情时自动 0-Token 合成完整定制版；用户手动微调保存后则优先展示用户修改版
         String checklistMd = ResumeTailorService.buildAdviceChecklistMarkdown(report);
-        assertTrue(ResumeTailorService.isChecklistOnlyMarkdown(checklistMd));
-
         Path tempDir = Files.createTempDirectory("zeqi-tailor-synth-test");
         try {
             UserResumeMapper resumeMapper = mock(UserResumeMapper.class);
@@ -1521,10 +1264,8 @@ class ResumeCenterTest {
 
             var detailBeforeEdit = service.getResumeDetail(20L);
             assertNotNull(detailBeforeEdit.tailorReport());
-            assertTrue(detailBeforeEdit.tailorReport().getTailoredMarkdown().contains("# 个人简历"),
-                    "历史仅保存建议清单的记录读取时必须自动合成为完整定制版简历");
-            assertTrue(detailBeforeEdit.tailorReport().getTailoredMarkdown().contains("上海大学 · 软件工程 本科"));
-
+            assertEquals(checklistMd,detailBeforeEdit.tailorReport().getTailoredMarkdown());
+            assertEquals(checklistMd,store.get(20L).getStructuredMarkdown());
             report.setTailoredGreeting("您好，我有 5 年订单中台高并发研发经验，期待沟通。");
             var editedDetail = service.updateResumeContent(20L, ResumeModels.UpdateResumeContentRequest.builder()
                     .structuredMarkdown("# 个人简历 · 手动微调终稿\n## 个人优势\n已补充真实线上指标与联系方式。")
@@ -1542,59 +1283,6 @@ class ResumeCenterTest {
                     .build());
             assertEquals("您好，我有 5 年订单中台高并发研发经验，期待沟通。", editedKeepingGreeting.summaryText(),
                     "仅更新定制正文时绝不可将原本为 NULL 的 summaryText 写成空串而冲掉 tailorReport.tailoredGreeting");
-
-            // 3. 历史旧拼接稿（含「母版已脱敏底稿」）未手动编辑时，读取详情自动 0-Token 净化升级
-            String legacyPollutedMd = "# 个人简历 · 旧版\n\n> 目标岗位：星图科技 · Java | 联系方式：[投递前请补回真实姓名 / 手机 / 邮箱]\n\n## 本岗重点微调表述（请合并至对应履历位置）\n- **[工作履历]** 测试\n\n---\n\n## 完整履历与教育背景（母版已脱敏底稿）\n" + draft.getStructuredMarkdown();
-            UserResumeEntity legacyPolluted = new UserResumeEntity();
-            legacyPolluted.setId(21L);
-            legacyPolluted.setParentResumeId(10L);
-            legacyPolluted.setTitle("星图科技·旧拼接稿");
-            legacyPolluted.setResumeKind(ResumeModels.KIND_TAILORED);
-            legacyPolluted.setStructuredMarkdown(legacyPollutedMd);
-            legacyPolluted.setSanitizedText(legacyPollutedMd);
-            report.setTailoredMarkdown(legacyPollutedMd);
-            legacyPolluted.setTailorReportJson(new com.fasterxml.jackson.databind.ObjectMapper()
-                    .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
-                    .writeValueAsString(report));
-            legacyPolluted.setUpdatedAt(java.time.LocalDateTime.now().minusMinutes(30));
-            store.put(21L, legacyPolluted);
-
-            var upgradedDetail = service.getResumeDetail(21L);
-            assertFalse(upgradedDetail.tailorReport().getTailoredMarkdown().contains("母版已脱敏底稿"));
-            assertFalse(upgradedDetail.tailorReport().getTailoredMarkdown().contains("请合并至对应履历位置"));
-
-            // 3b. 当母版缺少 parsed_profile_json 时，旧版污染子稿自动升级必须从母版 structuredMarkdown/sanitizedText 取材，
-            // 绝不可误读子稿自身的污染正文
-            UserResumeEntity masterWithoutParsed = new UserResumeEntity();
-            masterWithoutParsed.setId(11L);
-            masterWithoutParsed.setTitle("无解析JSON母版");
-            masterWithoutParsed.setResumeKind(ResumeModels.KIND_MASTER);
-            masterWithoutParsed.setParsedProfileJson(null);
-            masterWithoutParsed.setStructuredMarkdown("# [已脱敏姓名]\n\n电话：[已脱敏手机号]\n\n## 工作经历\n2021 - 2025 · 蓝鲸云 · 架构师\n\n## 教育背景\n浙江大学 · 计算机 本科");
-            masterWithoutParsed.setSanitizedText(masterWithoutParsed.getStructuredMarkdown());
-            masterWithoutParsed.setUpdatedAt(java.time.LocalDateTime.now().minusHours(2));
-            store.put(11L, masterWithoutParsed);
-
-            UserResumeEntity legacyChildNoParentJson = new UserResumeEntity();
-            legacyChildNoParentJson.setId(23L);
-            legacyChildNoParentJson.setParentResumeId(11L);
-            legacyChildNoParentJson.setTitle("旧污染子稿-母版无JSON");
-            legacyChildNoParentJson.setResumeKind(ResumeModels.KIND_TAILORED);
-            legacyChildNoParentJson.setStructuredMarkdown("# 定制简历 · 旧污染\n\n## 本岗重点微调表述（请合并至对应履历位置）\n- 污染条目\n\n## 完整履历与教育背景（母版已脱敏底稿）\n旧子稿自身内容");
-            legacyChildNoParentJson.setSanitizedText(legacyChildNoParentJson.getStructuredMarkdown());
-            legacyChildNoParentJson.setTailorReportJson(new com.fasterxml.jackson.databind.ObjectMapper()
-                    .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
-                    .writeValueAsString(report));
-            legacyChildNoParentJson.setUpdatedAt(java.time.LocalDateTime.now().minusMinutes(20));
-            store.put(23L, legacyChildNoParentJson);
-
-            var upgradedFromRawParent = service.getResumeDetail(23L);
-            String upgradedRawParentMd = upgradedFromRawParent.tailorReport().getTailoredMarkdown();
-            assertTrue(upgradedRawParentMd.contains("浙江大学 · 计算机 本科"), "母版缺 parsed_profile_json 时必须读取母版正文");
-            assertTrue(upgradedRawParentMd.contains("蓝鲸云 · 架构师"));
-            assertFalse(upgradedRawParentMd.contains("旧子稿自身内容"), "严禁把子稿自身污染正文回灌为母版来源");
-            assertFalse(upgradedRawParentMd.contains("## [已脱敏姓名]"));
-            assertFalse(upgradedRawParentMd.contains("母版已脱敏底稿"));
 
             // 4. 渲染图片简历代入本机抬头资料（仅内存中生效，绝不落库覆盖脱敏正文）
             UserResumeEntity maskedResume = new UserResumeEntity();
@@ -1630,28 +1318,6 @@ class ResumeCenterTest {
             assertEquals(maskedMd, store.get(22L).getStructuredMarkdown(),
                     "渲染图片简历代入抬头资料绝不可污染数据库中的脱敏正文");
 
-            // 5. 可选 AI 融合润色成稿：只输出纯净 Markdown 并落盘覆盖草稿
-            ResumeTailorService tailorService = new ResumeTailorService(service, null, null);
-            tailorService.setLlmCaller((sys, user, expectJson, timeout) -> {
-                assertFalse(expectJson);
-                assertTrue(user.contains("订单中台重构"));
-                return new com.zeqi.application.service.AiService.AiChatResult(
-                        "```markdown\n# 个人简历 · 资深 Java 后端工程师\n\n> 求职意向：资深 Java 后端工程师 | 学历：本科\n\n## 个人优势\n5 年高并发后端架构经验。\n\n## 核心项目经历\n### 订单中台重构\n- 主导核心链路重构与 Redis 热点缓存治理，日均稳定处理 50 万订单。\n\n## 教育背景\n上海大学 · 软件工程 本科\n```",
-                        "",
-                        "mock-model",
-                        100,
-                        120,
-                        220,
-                        50L
-                );
-            });
-            var composed = tailorService.composeTailoredMarkdownWithAi(
-                    21L,
-                    ResumeModels.ComposeTailoredMarkdownRequest.builder().adoptedIndexes(List.of(0)).build()
-            );
-            assertTrue(composed.draft().getStructuredMarkdown().startsWith("# 个人简历 · 资深 Java 后端工程师"));
-            assertFalse(composed.draft().getStructuredMarkdown().contains("```"));
-            assertTrue(composed.tailorReport().getTailoredMarkdown().contains("Redis 热点缓存治理"));
         } finally {
             org.springframework.util.FileSystemUtils.deleteRecursively(tempDir);
         }
@@ -1879,7 +1545,7 @@ class ResumeCenterTest {
     }
 
     @Test
-    void cachedLegacyTailoredResumeWithAiAdviceUpgradesAndPersistsWhilePreservingManualEdits() throws Exception {
+    void readingLegacyAdvicePreservesStoredTextAndVersion() throws Exception {
         Path dbFile = tempDir.resolve("resume_legacy_sanitize.db");
         SQLiteDataSource ds = new SQLiteDataSource();
         ds.setUrl("jdbc:sqlite:" + dbFile);
@@ -1960,7 +1626,6 @@ class ResumeCenterTest {
         legacyReport.setTailoredMarkdown(pollutedBeta2Md);
         java.time.LocalDateTime initialUpdatedAt = java.time.LocalDateTime.of(2026, 12, 23, 2, 9, 0);
 
-        // 1) 未手工编辑的 beta.2 旧缓存：读取时自动 0-Token 净化重合成并回写 SQLite（单调递增 updated_at）
         UserResumeEntity autoCached = new UserResumeEntity();
         autoCached.setTitle("定制简历_中软国际_运维工程师");
         autoCached.setFileName("tailored.md");
@@ -1982,36 +1647,11 @@ class ResumeCenterTest {
         autoCached.setUpdatedAt(initialUpdatedAt);
         resumeMapper.insert(autoCached);
 
-        // 模拟自动升级前已存在一张旧渲染图片简历（文件修改时间早于净化升级），升级后必须标出 imagePredatesSuggestion=true
-        Path oldImg = tempDir.resolve("data_legacy").resolve("resumes").resolve(autoCached.getId() + "/image.png");
-        Files.createDirectories(oldImg.getParent());
-        Files.write(oldImg, createTinyPngBytes());
-        Files.setLastModifiedTime(oldImg, java.nio.file.attribute.FileTime.from(
-                initialUpdatedAt.minusMinutes(10).atZone(java.time.ZoneId.systemDefault()).toInstant()));
-        autoCached.setImageRelativePath(autoCached.getId() + "/image.png");
-        resumeMapper.updateById(autoCached);
 
-        assertTrue(ResumeTailorService.needsLegacySynthesisUpgrade(pollutedBeta2Md));
-        assertFalse(AiDeepAnalysisService.containsAiAdviceBoilerplate("- 建议团队引入自动化巡检脚本并主导落地"),
-                "用户真实履历中的“建议团队…”绝不可被误判为 AI 指导批注");
-
-        var upgraded = service.getResumeDetail(autoCached.getId());
-        String cleanedMd = upgraded.tailorReport().getTailoredMarkdown();
-        assertFalse(cleanedMd.contains("- 建议"), "导出正文不得残留 AI 建议开头：\n" + cleanedMd);
-        assertFalse(cleanedMd.contains("对齐JD"), "导出正文不得残留“对齐JD”：\n" + cleanedMd);
-        assertFalse(cleanedMd.contains("勿夸大"), "导出正文不得残留“勿夸大”：\n" + cleanedMd);
-        assertTrue(cleanedMd.contains("[待补充真实数据，如：英语等级]"), "防幻觉占位符必须完整保留：\n" + cleanedMd);
-        assertTrue(cleanedMd.contains("[待补充真实数据，如：单次发布耗时]"), "防幻觉占位符必须完整保留：\n" + cleanedMd);
-        assertTrue(cleanedMd.contains("电子科技大学"), "母版真实教育背景必须完整保留：\n" + cleanedMd);
-        assertTrue(upgraded.resume().getUpdatedAt().isAfter(initialUpdatedAt), "持久化回写后 updated_at 必须严格单调递增");
-        assertTrue(upgraded.resume().isImagePredatesSuggestion(), "净化落库后旧图片简历必须标为待刷新");
-        assertTrue(service.getResumeDetail(autoCached.getId()).resume().isImagePredatesSuggestion(),
-                "再次读取详情时旧图片简历过期标记必须持续生效");
-
-        UserResumeEntity reloadedRow = resumeMapper.selectById(autoCached.getId());
-        assertFalse(reloadedRow.getStructuredMarkdown().contains("- 建议"), "净化结果必须同步落库持久化");
-        assertEquals(upgraded.resume().getUpdatedAt(), reloadedRow.getUpdatedAt());
-
+        var read = service.getResumeDetail(autoCached.getId());
+        assertEquals(pollutedBeta2Md,read.tailorReport().getTailoredMarkdown());
+        assertEquals(pollutedBeta2Md,resumeMapper.selectById(autoCached.getId()).getStructuredMarkdown());
+        assertEquals(initialUpdatedAt,resumeMapper.selectById(autoCached.getId()).getUpdatedAt());
         // 2) 已手工编辑过的定制稿：即使含「- 建议...」也必须 100% 原样保留，绝不覆盖
         UserResumeEntity manualEdited = new UserResumeEntity();
         manualEdited.setTitle("定制简历_手工稿");
@@ -2033,54 +1673,13 @@ class ResumeCenterTest {
         resumeMapper.insert(manualEdited);
 
         var manualDetail = service.getResumeDetail(manualEdited.getId());
-        assertEquals(pollutedBeta2Md.trim(), manualDetail.tailorReport().getTailoredMarkdown());
+        assertEquals(pollutedBeta2Md, manualDetail.tailorReport().getTailoredMarkdown());
         assertEquals(initialUpdatedAt, resumeMapper.selectById(manualEdited.getId()).getUpdatedAt());
 
-        // 3) AI 面板原地净化路径同样清除批注并保留占位符
-        String inPlace = AiDeepAnalysisService.sanitizeTailoredResumeMarkdownInPlace(pollutedBeta2Md);
-        assertFalse(inPlace.contains("- 建议"), inPlace);
-        assertFalse(inPlace.contains("对齐JD"), inPlace);
-        assertFalse(inPlace.contains("勿夸大"), inPlace);
-        assertTrue(inPlace.contains("[待补充真实数据，如：英语等级]"), inPlace);
     }
 
     @Test
     void legacyTailoredResumeNeverOverwritesWhenParentDeletedOrReplacedAndSanitizerProtectsPlaceholders() throws Exception {
-        // 1) 净化器反例：括号内占位符冒号、无引号纯建议、真实履历「建议团队…」、多行批注、嵌套占位符与原始履历回退
-        assertEquals("", AiDeepAnalysisService.sanitizeTailoredResumeText("建议补充监控项目的实际效果"),
-                "无引号无冒号的纯编辑建议必须清除，不可裸露进简历正文");
-        assertEquals("[待补充真实数据，如：生产环境部署的节点总数]",
-                AiDeepAnalysisService.sanitizeTailoredResumeText("建议补充[待补充真实数据，如：生产环境部署的节点总数]"),
-                "必须先保护完整占位符区间，严禁按占位符内部冒号截断");
-        assertEquals("建议团队引入自动化巡检脚本并主导落地",
-                AiDeepAnalysisService.sanitizeTailoredResumeText("建议团队引入自动化巡检脚本并主导落地"),
-                "真实履历中的“建议团队…”必须原样保留");
-        assertEquals("负责数据库集群的日常运维",
-                AiDeepAnalysisService.sanitizeTailoredResumeText("建议在第一句写明：“负责数据库集群的日常运维”"));
-        assertEquals("主导核心数据库巡检，管理[待补充真实数据，如：[主库/从库]生产节点总数]台",
-                AiDeepAnalysisService.sanitizeTailoredResumeText(
-                        "建议改为：主导核心数据库巡检，管理[待补充真实数据，如：[主库/从库]生产节点总数]台"));
-        assertEquals("负责K8s集群日常巡检；编写自动化运维脚本",
-                AiDeepAnalysisService.sanitizeTailoredResumeText(
-                        "修改建议：\n- 负责K8s集群日常巡检\n- 编写自动化运维脚本（按真实掌握程度如实写，勿夸大）"));
-
-        var pureCoachingRw = com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                .section("项目经历")
-                .originalFocus("负责 Prometheus + Alertmanager 告警平台维护与日常巡检")
-                .suggestedRewrite("建议补充监控项目的实际效果")
-                .build();
-        var placeholderCoachingRw = com.zeqi.application.scoring.dto.Phase3Models.ResumeRewriteItemDto.builder()
-                .section("项目经历")
-                .originalFocus("负责生产环境多节点容器运维")
-                .suggestedRewrite("建议补充[待补充真实数据，如：生产环境部署的节点总数]")
-                .build();
-        assertEquals("负责 Prometheus + Alertmanager 告警平台维护与日常巡检",
-                ReflectionTestUtils.invokeMethod(AiDeepAnalysisService.class, "resolveDeliverableRewriteText", pureCoachingRw),
-                "纯编辑建议无法提纯正文时必须回退原始履历");
-        assertEquals("负责生产环境多节点容器运维 [待补充真实数据，如：生产环境部署的节点总数]",
-                ReflectionTestUtils.invokeMethod(AiDeepAnalysisService.class, "resolveDeliverableRewriteText", placeholderCoachingRw),
-                "纯占位符建议回退原始履历时须同时保留完整防编造占位符");
-
         // 2) 独立 SQLite 验证母版删除与母版替换（tailorStale=true）下的防覆盖红线
         Path dbFile = tempDir.resolve("resume_stale_guard.db");
         SQLiteDataSource ds = new SQLiteDataSource();
@@ -2180,7 +1779,7 @@ class ResumeCenterTest {
         assertTrue(afterReplacedMd.contains("某政务云公司"), "母版替换时必须保留旧定制稿原有工作经历");
         assertFalse(afterReplacedMd.contains("北京大学"), "母版替换时绝不可混入新母版学历");
         assertFalse(afterReplacedMd.contains("华泰投资"), "母版替换时绝不可混入新母版工作经历");
-        assertFalse(afterReplacedMd.contains("- 建议"), "母版替换时仍可保守原地净化可提取的批注行");
+        assertEquals(fullOldTailoredMd,afterReplacedMd);
 
         // 2b) 母版已删除（parent == null）：完整旧稿保留原有工作与教育背景；纯建议清单稿不可静默覆盖写库
         UserResumeEntity tailoredForDeleted = new UserResumeEntity();
@@ -2227,10 +1826,10 @@ class ResumeCenterTest {
         String afterDeletedMd = afterDeleted.tailorReport().getTailoredMarkdown();
         assertTrue(afterDeletedMd.contains("电子科技大学"), "母版删除后旧定制稿教育背景绝不可丢失");
         assertTrue(afterDeletedMd.contains("某政务云公司"), "母版删除后旧定制稿工作经历绝不可丢失");
-        assertFalse(afterDeletedMd.contains("- 建议"), afterDeletedMd);
+        assertEquals(fullOldTailoredMd,afterDeletedMd);
 
         var checklistDetail = service.getResumeDetail(checklistForDeleted.getId());
-        assertEquals(checklistOnlyOldMd.trim(), checklistDetail.tailorReport().getTailoredMarkdown(),
+        assertEquals(checklistOnlyOldMd, checklistDetail.tailorReport().getTailoredMarkdown(),
                 "母版已删且无法保证完整性的旧建议清单稿必须保留原稿");
         assertEquals(t0, resumeMapper.selectById(checklistForDeleted.getId()).getUpdatedAt(),
                 "无法保证完整性时严禁静默覆盖写库");
@@ -2354,6 +1953,492 @@ class ResumeCenterTest {
         var res2 = parser.parse(noExpectMd, false);
         assertEquals(List.of("Linux运维工程师", "实施工程师"), res2.draft().getSuggestedTargetRoles(),
                 "无求职意向段时应从工作经历抬头回退提取候选岗位方向");
+    }
+
+    @Test
+    void blankTemplateAndCommonWorkHeadingsPreserveWorkExperienceAndAvoidPromotionMisdedup() throws Exception {
+        Path dbFile = tempDir.resolve("work_exp_preserve.db");
+        SQLiteDataSource ds = new SQLiteDataSource();
+        ds.setUrl("jdbc:sqlite:" + dbFile);
+        new ScoringSchemaInitializer(ds).ensureSchema();
+
+        MybatisConfiguration cfg = new MybatisConfiguration();
+        cfg.setMapUnderscoreToCamelCase(true);
+        cfg.addMapper(UserPreferenceProfileMapper.class);
+        cfg.addMapper(UserResumeMapper.class);
+        cfg.setEnvironment(new Environment("test", new SpringManagedTransactionFactory(), ds));
+        SqlSessionTemplate sqlSession = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(cfg));
+        UserPreferenceProfileMapper profileMapper = sqlSession.getMapper(UserPreferenceProfileMapper.class);
+        UserResumeMapper resumeMapper = sqlSession.getMapper(UserResumeMapper.class);
+
+        ZeQiRuntimeProperties runtimeProps = new ZeQiRuntimeProperties();
+        runtimeProps.setDataDir(tempDir.resolve("work-exp-data").toString());
+        ResumeParserService parserService = new ResumeParserService(null, null);
+        UserResumeService resumeService = new UserResumeService(
+                resumeMapper, profileMapper, extractor, parserService, runtimeProps
+        );
+        ReflectionTestUtils.setField(resumeService, "transactionManager", new DataSourceTransactionManager(ds));
+
+        // 1. 新建空白模板不应把默认占位示例污染进 projects 与 coreSkills，且骨架拆分工作经历与项目经历
+        var blank = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("空白母版")
+                .build());
+        assertTrue(blank.draft().getProjects().isEmpty(), "默认空白模板不得将占位示例解析进 projects");
+        assertTrue(blank.draft().getCoreSkills().isEmpty(), "默认空白模板不得将占位示例解析进 coreSkills");
+        assertTrue(blank.draft().getStructuredMarkdown().contains("## 工作经历"));
+        assertTrue(blank.draft().getStructuredMarkdown().contains("## 项目经历"));
+
+        // 7c. 新建空白模板仅填结构化画像并重排正文时，不得带出默认骨架中的虚假任职/学历占位块
+        var freshProfileDraft = ParsedResumeDraftDto.builder()
+                .userDegree("本科")
+                .coreSkills(List.of("门店运营", "数据分析"))
+                .projects(List.of(ParsedResumeProjectDto.builder()
+                        .name("华东会员复购专项")
+                        .role("项目负责人")
+                        .period("2024.01 - 2024.12")
+                        .highlights(List.of("会员复购率提升 24%"))
+                        .build()))
+                .build();
+        String freshRebuilt = UserResumeService.buildStructuredMarkdownFromDraft("运营新模板", freshProfileDraft, blank.draft().getStructuredMarkdown());
+        assertTrue(freshRebuilt.contains("华东会员复购专项"), "画像中填写的真实项目必须输出");
+        assertFalse(freshRebuilt.contains("公司名称 · 职位（2023.01 - 至今）"), "未修改的空白模板默认任职占位块不得在重排时带出");
+        assertFalse(freshRebuilt.contains("本科 / 专业（毕业年份）"), "未修改的空白模板默认学历占位行不得在重排时带出");
+
+    }
+
+    @Test
+    void rebuildReplacesManagedHighlightsAndKeepsUnparsedProjects() {
+        var draft = ParsedResumeDraftDto.builder().summaryText("新的简介").projects(List.of(ParsedResumeProjectDto.builder()
+                .name("会员增长").role("运营").highlights(List.of("新的亮点")).build())).build();
+        for (String section : List.of("项目经历","项目经验","核心项目经历")) {
+            String md = "## 个人优势\n旧的简介\n## "+section+"\n### 会员增长（运营）\n- 旧的亮点\n"
+                    +"### 另一项未解析项目\n- 手写内容\n## 教育背景\n\n## 工作经历\n";
+            var result = UserResumeService.buildStructuredMarkdownFromDraft("运营",draft,md);
+            assertTrue(result.contains("新的亮点") && result.contains("新的简介"),result);
+            assertTrue(result.contains("另一项未解析项目") && result.contains("手写内容"),result);
+            assertFalse(result.contains("旧的") || result.contains("## 个人优势") || result.contains("## 教育背景"),result);
+            assertEquals(1,result.split("会员增长",-1).length-1);
+            assertTrue(UserResumeService.buildStructuredMarkdownFromDraft("无画像",ParsedResumeDraftDto.builder().build(),md)
+                    .contains("旧的亮点"));
+        }
+    }
+
+    @Test
+    void localParserRebuildKeepsBothRolesOutsideProjectsAndPreservesEducation() {
+        String original = """
+                # 个人简历
+                ## 个人优势
+                5 年电商运营经验。
+                ## 工作经历
+                ### 某电商公司 · 运营专员（2020.03 - 2022.02）
+                - 负责商品上新、客服协同与日常数据复盘
+                ### 某电商公司 · 运营主管（2022.03 - 至今）
+                - 统筹旗舰店活动节奏与投放 ROI
+                ## 项目经历
+                ### 双11大促增长专项（项目负责人 · 2023.10 - 2023.11）
+                - 单月销售额同比提升 60%
+                ## 教育背景
+                杭州师范大学 · 电子商务 本科
+                """;
+        var parsed = new ResumeParserService(null,null).parse(original,false).draft();
+        String rebuilt = UserResumeService.buildStructuredMarkdownFromDraft("运营母版",parsed,original);
+        int projects = rebuilt.indexOf("## 核心项目经历\n");
+        int work = rebuilt.indexOf("## 工作经历\n");
+        assertTrue(projects>=0 && work>projects,rebuilt);
+        assertFalse(rebuilt.substring(projects,work).contains("某电商公司"),rebuilt);
+        assertEquals(2,rebuilt.substring(work).split("某电商公司",-1).length-1,rebuilt);
+        assertTrue(rebuilt.contains("双11大促增长专项") && rebuilt.contains("杭州师范大学"),rebuilt);
+    }
+
+    @Test
+    void rebuildDoesNotDuplicatePlainUploadOrCollapsePromotions() {
+        var draft = ParsedResumeDraftDto.builder().projects(List.of(
+                ParsedResumeProjectDto.builder().name("青禾零售").role("店员").period("2020.01 - 2021.02").build(),
+                ParsedResumeProjectDto.builder().name("青禾零售").role("店长").period("2021.03 - 2023.10")
+                        .highlights(List.of("安排班次")).build())).build();
+        String original = "工作经历\n2020/01—2021/02 青禾零售 店员\n带教新人\n教育背景\n城市学院";
+        var result = UserResumeService.buildStructuredMarkdownFromDraft("运营",draft,original);
+        assertEquals(2,result.split("青禾零售",-1).length-1,result);
+        assertTrue(result.contains("安排班次") && result.contains("带教新人") && result.contains("城市学院"),result);
+    }
+
+    private static ResumeModels.VersionAction version(java.time.LocalDateTime at) {
+        return new ResumeModels.VersionAction(at,null,null,null,null,null,null,null);
+    }
+
+    @Test
+    void composeIntegrityGuardControllerTailorReportAndImageStalePreserveAcrossRenameWorkEndToEnd() throws Exception {
+        Path dbFile = tempDir.resolve("compose_guard_and_edit.db");
+        SQLiteDataSource ds = new SQLiteDataSource();
+        ds.setUrl("jdbc:sqlite:" + dbFile);
+        new ScoringSchemaInitializer(ds).ensureSchema();
+
+        MybatisConfiguration cfg = new MybatisConfiguration();
+        cfg.setMapUnderscoreToCamelCase(true);
+        cfg.addMapper(UserPreferenceProfileMapper.class);
+        cfg.addMapper(UserResumeMapper.class);
+        cfg.setEnvironment(new Environment("test", new SpringManagedTransactionFactory(), ds));
+        SqlSessionTemplate sqlSession = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(cfg));
+        UserPreferenceProfileMapper profileMapper = sqlSession.getMapper(UserPreferenceProfileMapper.class);
+        UserResumeMapper resumeMapper = sqlSession.getMapper(UserResumeMapper.class);
+
+        ZeQiRuntimeProperties runtimeProps = new ZeQiRuntimeProperties();
+        runtimeProps.setDataDir(tempDir.resolve("compose-guard-data").toString());
+        ResumeParserService parserService = new ResumeParserService(null, null);
+        UserResumeService resumeService = new UserResumeService(
+                resumeMapper, profileMapper, extractor, parserService, runtimeProps
+        );
+        ReflectionTestUtils.setField(resumeService, "transactionManager", new DataSourceTransactionManager(ds));
+
+        ResumeTailorService tailorService = new ResumeTailorService(resumeService, null, null);
+        ResumeController controller = new ResumeController(resumeService);
+        ReflectionTestUtils.setField(controller, "resumeTailorService", tailorService);
+
+        String masterMd = """
+                # 运营母版
+
+                ## 个人优势
+                5 年全渠道运营与客诉管理经验。
+
+                ## 核心技能
+                - 门店运营、数据分析、活动策划
+
+                ## 工作经历
+                ### 蓝海零售有限公司 · 门店主管（2020.04 - 2022.05）
+                - 负责华东片区 3 家门店日常排班与业绩复盘
+                ### 云帆商贸有限公司 · 运营经理（2022.06 - 至今）
+                - 主导会员复购体系搭建与售后满意度提升
+
+                ## 教育背景
+                南京财经大学 · 工商管理 本科
+                """;
+        var master = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("运营母版")
+                .structuredMarkdown(masterMd)
+                .build());
+        Long masterId = master.resume().getId();
+
+        // 连续优化两个不同岗位，工作经历均完整保留
+        tailorService.setLlmCaller((sys, usr, expectJson, timeout) -> new AiService.AiChatResult(
+                """
+                {
+                  "targetPositioning": "连锁门店运营与会员增长方向",
+                  "tailoredSummary": "5年门店运营与会员复购实战经验。",
+                  "tailoredGreeting": "您好，我有5年连锁运营经验，期待沟通。",
+                  "priorityOrder": ["前置展示门店管理与会员增长成果"],
+                  "rewriteSuggestions": [
+                    {
+                      "section": "个人优势",
+                      "projectName": "",
+                      "originalFocus": "5年全渠道运营经验",
+                      "suggestedRewrite": "5年连锁门店统筹与会员复购运营实战，擅长排班提效与客诉闭环。",
+                      "rationale": "对齐JD门店统筹诉求"
+                    }
+                  ],
+                  "keywordAlignments": [{"keyword": "门店运营", "status": "MATCHED", "actionHint": "突出"}],
+                  "trimSuggestions": ["精简早期非核心细节"]
+                }
+                """,
+                "mock-tailor", "stop", 100, 100, 200, 50L
+        ));
+
+        var job1 = tailorService.tailorResume(masterId, ResumeModels.TailorResumeRequest.builder()
+                .platform("custom")
+                .customJobTitle("门店运营经理")
+                .customCompanyName("公司甲")
+                .customJdText("负责区域门店日常排班、业绩复盘、会员复购体系优化与售后满意度提升。")
+                .build());
+        var job2 = tailorService.tailorResume(masterId, ResumeModels.TailorResumeRequest.builder()
+                .platform("custom")
+                .customJobTitle("会员增长负责人")
+                .customCompanyName("公司乙")
+                .customJdText("负责连锁品牌会员复购率提升、门店协同运营及客诉管理闭环体系建设。")
+                .build());
+        assertTrue(job1.getTailoredMarkdown().contains("蓝海零售有限公司") && job1.getTailoredMarkdown().contains("云帆商贸有限公司"));
+        assertTrue(job2.getTailoredMarkdown().contains("蓝海零售有限公司") && job2.getTailoredMarkdown().contains("云帆商贸有限公司"));
+
+        Long tailoredId = job1.getSavedResumeId();
+
+        assertNotEquals(tailoredId,job2.getSavedResumeId());
+        assertEquals("LOCKED",job1.getGenerationMode());
+        var firstDraft = resumeService.getResumeDetail(tailoredId);
+        assertTrue(firstDraft.resume().isHasPendingCandidate());
+        assertFalse(firstDraft.resume().isHasAccepted());
+        assertTrue(firstDraft.draft().getStructuredMarkdown().isEmpty());
+        var accepted = resumeService.changeTailored(tailoredId,"accept",version(firstDraft.resume().getUpdatedAt()));
+        String composedMd = accepted.draft().getStructuredMarkdown();
+        // 1d. 12200 字超长正文在写入入口必须直接拒绝（HTTP 400），绝不可静默截断后返回 200
+        String overLimitMd = masterMd + "\n- " + "超长履历正文测试片段".repeat(1300);
+        assertTrue(overLimitMd.length() > ResumeModels.MAX_STRUCTURED_MARKDOWN_LEN);
+        var overLimitResp = controller.updateResumeContent(tailoredId, ResumeModels.UpdateResumeContentRequest.builder()
+                .expectedUpdatedAt(accepted.resume().getUpdatedAt()).structuredMarkdown(overLimitMd)
+                .build());
+        assertEquals(400, overLimitResp.getStatusCode().value(), "超出 12000 字上限的保存请求必须明确返回 400 拒绝而非静默截断");
+        assertThrows(IllegalArgumentException.class,
+                () -> resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                        .title("超长模板")
+                        .structuredMarkdown(overLimitMd)
+                        .build()),
+                "新建超长简历模板同样必须拒绝而非静默截断");
+
+        // 1f. 同岗重新生成与重试保存并发乐观锁：AI 生成等待期间用户保存了手改稿，接口必须返回 409 且保留最新手改
+        com.zeqi.application.service.BossService mockBossService = mock(com.zeqi.application.service.BossService.class);
+        com.zeqi.application.entity.BossJobDataEntity mockJob = new com.zeqi.application.entity.BossJobDataEntity();
+        mockJob.setId(901L);
+        mockJob.setJobName("区域运营经理");
+        mockJob.setCompanyName("明途零售");
+        mockJob.setJobDescription("负责华东区多家连锁门店运营、排班复盘与会员复购增长指标达成。");
+        when(mockBossService.getBossJobById(901L)).thenReturn(mockJob);
+        ResumeTailorService bossTailorService = new ResumeTailorService(resumeService, null, null);
+        ReflectionTestUtils.setField(bossTailorService, "bossService", mockBossService);
+        ResumeController bossTailorController = new ResumeController(resumeService);
+        ReflectionTestUtils.setField(bossTailorController, "resumeTailorService", bossTailorService);
+        bossTailorService.setLlmCaller((sys, usr, expectJson, timeout) -> new AiService.AiChatResult(
+                "{\"targetPositioning\":\"区域运营经理\",\"tailoredSummary\":\"5年区域运营实战。\",\"tailoredGreeting\":\"您好，期待沟通\"}",
+                "mock-init", "stop", 50, 50, 100, 20L));
+        var initJobResp = bossTailorController.tailorResume(masterId, ResumeModels.TailorResumeRequest.builder()
+                .platform("boss")
+                .jobId(901L)
+                .build());
+        assertEquals(200, initJobResp.getStatusCode().value());
+        Long bossTailoredId = (Long) initJobResp.getBody().get("savedResumeId");
+
+
+        resumeService.changeTailored(bossTailoredId,"accept",
+                version(resumeService.getResumeDetail(bossTailoredId).resume().getUpdatedAt()));
+        bossTailorService.setLlmCaller((sys, usr, expectJson, timeout) -> {
+            try {
+                resumeService.updateResumeContent(bossTailoredId, ResumeModels.UpdateResumeContentRequest.builder()
+                        .structuredMarkdown(masterMd + "\n- 重生成等待期间用户保存的手改稿")
+                        .build());
+            } catch (IOException ex) {
+                throw new RuntimeException(ex);
+            }
+            return new AiService.AiChatResult(
+                    "{\"targetPositioning\":\"区域运营经理\",\"tailoredSummary\":\"稍后返回的旧重新生成结果。\",\"tailoredGreeting\":\"您好\"}",
+                    "mock-regen-race", "stop", 50, 50, 100, 20L);
+        });
+        var regenConflictResp = bossTailorController.tailorResume(masterId, ResumeModels.TailorResumeRequest.builder()
+                .workspaceId(bossTailoredId)
+                .expectedUpdatedAt(resumeService.getResumeDetail(bossTailoredId).resume().getUpdatedAt())
+                .platform("boss")
+                .jobId(901L)
+                .build());
+        assertEquals(409, regenConflictResp.getStatusCode().value(), "同岗重新生成等待期间有新手改保存时，必须返回 409 拒绝覆盖");
+        String preservedAfterRegen = resumeService.getResumeDetail(bossTailoredId).draft().getStructuredMarkdown();
+        assertTrue(preservedAfterRegen.contains("重生成等待期间用户保存的手改稿"), "冲突拒绝后必须完整保留最新手改稿");
+        var staleDto = (ResumeModels.ResumeTailorWorkbenchDto) regenConflictResp.getBody().get("tailor");
+        var retryConflictResp = bossTailorController.retryTailorSave(masterId, staleDto);
+        assertEquals(409, retryConflictResp.getStatusCode().value(), "携带过期版本戳的重试保存同样必须返回 409 拒绝覆盖");
+
+        // 结构化画像独立保留，已删除的公司不进入新请求。
+        String twoCompanyMasterMd = """
+                # 零售运营母版
+
+                ## 个人优势
+                5 年零售管理经验。
+
+                ## 工作经历
+                ### 青屿商贸 · 门店主管（2020.04 - 2022.05）
+                - 负责华东片区 3 家门店排班与业绩复盘
+
+                ### 星野百货 · 运营经理（2022.06 - 至今）
+                - 主导会员复购体系搭建与大促执行
+
+                ## 教育背景
+                南京财经大学 · 工商管理 本科
+                """;
+        var twoCompMaster = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("双公司母版")
+                .structuredMarkdown(twoCompanyMasterMd)
+                .build());
+        Long twoCompId = twoCompMaster.resume().getId();
+        assertTrue(twoCompMaster.draft().getProjects().stream().anyMatch(p -> p.getName().contains("青屿商贸")),
+                "初始解析后 draft.projects 含青屿商贸");
+
+        String deletedQingyuMd = """
+                # 零售运营母版
+
+                ## 个人优势
+                5 年零售管理经验。
+
+                ## 工作经历
+                ### 星野百货 · 运营经理（2022.06 - 至今）
+                - 主导会员复购体系搭建与大促执行
+
+                ## 教育背景
+                南京财经大学 · 工商管理 本科
+                """;
+        var afterDeleteDetail = resumeService.updateResumeContent(twoCompId, ResumeModels.UpdateResumeContentRequest.builder()
+                .structuredMarkdown(deletedQingyuMd)
+                .build());
+        assertEquals(twoCompMaster.draft().getProjects(), afterDeleteDetail.draft().getProjects());
+        tailorService.setLlmCaller((sys,prompt,json,timeout) -> {
+            assertFalse(prompt.contains("青屿商贸"),prompt);
+            assertTrue(prompt.contains("星野百货"));
+            return new AiService.AiChatResult("{\"tailoredSummary\":\"门店运营\"}","mock","stop",1,1,2,1L);
+        });
+        var next = tailorService.tailorResume(twoCompId,ResumeModels.TailorResumeRequest.builder().mode("GENERAL").build());
+        assertFalse(next.getTailoredMarkdown().contains("青屿商贸"));
+        assertFalse(afterDeleteDetail.summaryText().contains("青屿商贸"),
+                "未手改简介时，正文删除青屿商贸后自动生成的 summaryText 也必须同步刷新");
+
+        // 删公司后再点「从画像重排」，旧公司不得通过自动生成的个人概要回到母版
+        var rebuiltAfterDelete = resumeService.updateResumeContent(twoCompId, ResumeModels.UpdateResumeContentRequest.builder()
+                .draft(afterDeleteDetail.draft())
+                .rebuildMarkdownFromDraft(true)
+                .build());
+        assertFalse(rebuiltAfterDelete.draft().getStructuredMarkdown().contains("青屿商贸"),
+                "删除公司后再从画像重排，旧公司不得借自动概要复活回母版");
+
+        // 删公司前先新增核心技能（且回传未改动的原 summaryText）并执行一次画像重排 -> 仍不应锁死自动简介刷新
+        var twoCompWithSkill = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("加技能重排母版")
+                .structuredMarkdown(twoCompanyMasterMd)
+                .build());
+        Long skillMasterId = twoCompWithSkill.resume().getId();
+        var skillsAddedDraft = ParsedResumeDraftDto.builder()
+                .userDegree(twoCompWithSkill.draft().getUserDegree())
+                .summaryText(twoCompWithSkill.summaryText())
+                .coreSkills(List.of("门店运营", "会员增长"))
+                .projects(twoCompWithSkill.draft().getProjects())
+                .build();
+        resumeService.updateResumeContent(skillMasterId, ResumeModels.UpdateResumeContentRequest.builder()
+                .summaryText(twoCompWithSkill.summaryText())
+                .draft(skillsAddedDraft)
+                .rebuildMarkdownFromDraft(true)
+                .build());
+        var afterSkillAndDelete = resumeService.updateResumeContent(skillMasterId, ResumeModels.UpdateResumeContentRequest.builder()
+                .structuredMarkdown(deletedQingyuMd)
+                .build());
+        assertFalse(afterSkillAndDelete.summaryText().contains("青屿商贸"),
+                "仅新增核心技能或执行过画像重排（未手改简介）时，删公司后自动简介必须继续同步清除旧公司");
+        var afterSkillDeleteRebuild = resumeService.updateResumeContent(skillMasterId, ResumeModels.UpdateResumeContentRequest.builder()
+                .draft(afterSkillAndDelete.draft())
+                .rebuildMarkdownFromDraft(true)
+                .build());
+        assertFalse(afterSkillDeleteRebuild.draft().getStructuredMarkdown().contains("青屿商贸"),
+                "加技能/重排后再删公司并二次重排，旧公司不得通过个人概要复活");
+
+        // 保护手工简介：若用户显式手改过 summaryText，后续修改正文不得覆盖用户手写简介
+        resumeService.updateResumeContent(twoCompId, ResumeModels.UpdateResumeContentRequest.builder()
+                .summaryText("我手写的专属打招呼简介，不可被自动刷新覆盖。")
+                .build());
+        var afterSecondMdEdit = resumeService.updateResumeContent(twoCompId, ResumeModels.UpdateResumeContentRequest.builder()
+                .structuredMarkdown(deletedQingyuMd + "\n- 补充一条日常排班记录")
+                .build());
+        assertEquals("我手写的专属打招呼简介，不可被自动刷新覆盖。", afterSecondMdEdit.summaryText(),
+                "用户手工维护过的简介在后续改正文时必须保留");
+
+        var overLimitTxtParse = parserService.parseWithLocalRules(overLimitMd, null);
+        assertTrue(overLimitTxtParse.warnings().stream().anyMatch(w -> w.contains("12000") && w.contains("上限")),
+                "解析超过 12000 字的上传文本时必须在 warnings 中明确提示截断");
+
+        // 1m. 代码审查 #2/#6/#8 回归：
+        // (A) 0-Key 纯文本/英文标题简历：正文微调不得清空 AI 提炼或手工补充的非逐字亮点
+        var plainTextMaster = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("纯文本母版")
+                .structuredMarkdown("Work Experience\nQingYu Retail 2021-2024 Store Lead\nManaged 3 stores")
+                .draft(ParsedResumeDraftDto.builder()
+                        .projects(List.of(ParsedResumeProjectDto.builder()
+                                .name("QingYu Retail")
+                                .role("Store Lead")
+                                .period("2021-2024")
+                                .highlights(List.of("AI提炼亮点：推动区域人效同比提升 22%"))
+                                .build()))
+                        .build())
+                .build());
+        var afterPlainEdit = resumeService.updateResumeContent(plainTextMaster.resume().getId(),
+                ResumeModels.UpdateResumeContentRequest.builder()
+                        .structuredMarkdown("Work Experience\nQingYu Retail 2021-2024 Store Lead\nManaged 4 flagship stores")
+                        .build());
+        assertEquals(1, afterPlainEdit.draft().getProjects().size());
+        assertTrue(afterPlainEdit.draft().getProjects().get(0).getHighlights().contains("AI提炼亮点：推动区域人效同比提升 22%"),
+                "原本不在旧正文里的 AI 提炼亮点不得因保存正文而被误清空");
+
+        // (B) 择栖自有「### 名称（角色 · 时间）」+「- **关键词**：」+ 7 条以上亮点：保存正文不得拆坏名称或塞入关键词或截断第 7 条
+        String ownFormatMd = """
+                # 自有格式母版
+
+                ## 核心项目经历
+                ### 宏图商贸增长中台（运营专员 · 2020.05 - 2022.06）
+                - **关键词**：数据分析、SQL、活动策划
+                - 亮点一：建立日销监控看板
+                - 亮点二：优化门店补货模型
+                - 亮点三：推动会员复购提升 18%
+                - 亮点四：落地大促预售分层触达
+                - 亮点五：缩短售后响应时长至 15 分钟
+                - 亮点六：编写区域巡店标准手册
+                - 亮点七：带教 4 名新人主管快速独立上岗
+                """;
+        var ownFormatMaster = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("自有格式母版")
+                .structuredMarkdown(ownFormatMd)
+                .build());
+        var ownProj = ownFormatMaster.draft().getProjects().get(0);
+        assertEquals("宏图商贸增长中台", ownProj.getName(), "括号内「角色 · 时间」不得残留在项目名称中");
+        assertEquals("运营专员", ownProj.getRole(), "应正确拆出括号内的角色");
+        assertEquals("2020.05 - 2022.06", ownProj.getPeriod(), "应正确拆出括号内的起止时间");
+        assertTrue(ownProj.getHighlights().stream().noneMatch(h -> h.contains("关键词")), "「- **关键词**：」不得塞进亮点列表");
+        assertEquals(7, ownProj.getHighlights().size(), "7 条职责亮点应完整保留，不得截断到 6 条");
+
+        // (C) 同公司两段晋升同时修改其中一段的职位和时间：不得误删在位段
+        String twoStintsInit = """
+                # 晋升母版
+
+                ## 工作经历
+                ### 星辰电商 · 运营专员（2020.01 - 2021.12）
+                - 负责日常上架与复盘
+                ### 星辰电商 · 运营主管（2022.01 - 2023.12）
+                - 统筹大促活动投放
+                """;
+        var stintMaster = resumeService.createBlankResume(ResumeModels.CreateBlankResumeRequest.builder()
+                .title("晋升母版")
+                .structuredMarkdown(twoStintsInit)
+                .build());
+        var afterEditBothRoleAndPeriod = resumeService.updateResumeContent(stintMaster.resume().getId(),
+                ResumeModels.UpdateResumeContentRequest.builder()
+                        .structuredMarkdown("""
+                                # 晋升母版
+
+                                ## 工作经历
+                                ### 星辰电商 · 运营专员（2020.01 - 2021.12）
+                                - 负责日常上架与复盘
+                                ### 星辰电商 · 高级运营经理（2022.03 - 至今）
+                                - 统筹全域增长与大促活动投放
+                                """)
+                        .build());
+        assertEquals(2, afterEditBothRoleAndPeriod.draft().getProjects().size(),
+                "同公司两段同时改写其中一段的职位与时间时，不得把该在位段误删");
+
+        // 3. 渲染旧图片简历 -> 手工微调保存（PUT /content 必须返回 tailorReport + manuallyEditedText=true）-> 再重命名 -> 图片依然提示过期
+        resumeService.renderMarkdownToBossImage(tailoredId);
+        assertFalse(resumeService.getResumeDetail(tailoredId).resume().isImagePredatesSuggestion(),
+                "刚渲染完图片简历不应提示过期");
+
+        String manualEditedMd = composedMd + "\n- 手工补充真实数据：年度复购率提升 18%";
+        var putResp = controller.updateResumeContent(tailoredId, ResumeModels.UpdateResumeContentRequest.builder()
+                .expectedUpdatedAt(resumeService.getResumeDetail(tailoredId).resume().getUpdatedAt())
+                .structuredMarkdown(manualEditedMd)
+                .build());
+        assertEquals(200, putResp.getStatusCode().value());
+        var putBody = putResp.getBody();
+        assertNotNull(putBody);
+        assertNotNull(putBody.get("tailorReport"), "PUT /{id}/content 必须返回最新 tailorReport 以同步前端保存态");
+        var returnedReport = (ResumeModels.ResumeTailorWorkbenchDto) putBody.get("tailorReport");
+        assertTrue(returnedReport.getTailoredMarkdown().contains("手工补充真实数据"));
+        var returnedSummary = (ResumeModels.ResumeSummaryDto) putBody.get("resume");
+        assertTrue(returnedSummary.isManuallyEditedText(), "手工微调正文后 manuallyEditedText 必须为 true");
+        assertTrue(returnedSummary.isImagePredatesSuggestion(), "修改正文后旧图片简历必须立即标记过期");
+
+        // 随后仅重命名标题（正文未变）-> markdownUpdatedAt 必须保留，图片过期状态不得被清掉
+        var renamedResp = controller.updateResumeContent(tailoredId, ResumeModels.UpdateResumeContentRequest.builder()
+                .expectedUpdatedAt(returnedSummary.getUpdatedAt()).title("公司甲·门店运营经理（定稿）")
+                .build());
+        assertEquals(200, renamedResp.getStatusCode().value());
+        var afterRenameSummary = (ResumeModels.ResumeSummaryDto) renamedResp.getBody().get("resume");
+        assertTrue(afterRenameSummary.isImagePredatesSuggestion(), "仅修改标题不得清掉已记录的图片过期状态");
+        assertTrue(afterRenameSummary.isManuallyEditedText(), "仅修改标题不得丢失 manuallyEditedText 标记");
     }
 
     private static boolean importSuggestion(UserResumeService service, Long parent, ResumeModels.SaveTailoredResumeRequest req) {

@@ -597,6 +597,10 @@ public class JobAnalysisQueueService {
         }
     }
 
+    public int getInFlightWorkerCount() {
+        return Math.max(activeWorkerLoops.get(), activeCancelScopes.size());
+    }
+
     public QueueSummaryDto getQueueSummary() {
         if (taskMapper == null) {
             return QueueSummaryDto.builder().build();

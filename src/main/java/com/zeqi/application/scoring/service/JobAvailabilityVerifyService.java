@@ -198,6 +198,13 @@ public class JobAvailabilityVerifyService {
     @Autowired(required = false)
     private PlatformCommSyncService platformCommSyncService;
 
+    @Autowired(required = false)
+    private com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator;
+
+    public void setMonitorCoordinatorForTesting(com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator) {
+        this.monitorCoordinator = monitorCoordinator;
+    }
+
     private PauseSleeper sleeper = Thread::sleep;
 
     private final Map<String, MutableRun> latestRuns = new ConcurrentHashMap<>();
@@ -244,6 +251,10 @@ public class JobAvailabilityVerifyService {
         return (run != null && !run.dismissed) ? run.toSnapshot() : VerifySnapshot.idle(normPlatform);
     }
 
+    public synchronized boolean hasRunningVerification() {
+        return latestRuns.values().stream().anyMatch(run -> run != null && "RUNNING".equals(run.state));
+    }
+
     public VerifySnapshot requestStop(String rawPlatform, String runId) {
         String normPlatform = ScoringModels.normalizePlatform(rawPlatform);
         MutableRun run = latestRuns.get(normPlatform);
@@ -272,6 +283,9 @@ public class JobAvailabilityVerifyService {
     }
 
     public synchronized VerifySnapshot startVerification(String rawPlatform, VerifyStartRequest req) {
+        if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+            throw new IllegalStateException("系统当前处于维护冻结状态（正在恢复备份或等待重启），暂不可启动岗位在招核验");
+        }
         String normPlatform = ScoringModels.normalizePlatform(rawPlatform);
         MutableRun existing = latestRuns.get(normPlatform);
         if (existing != null && "RUNNING".equals(existing.state)) {
@@ -451,7 +465,8 @@ public class JobAvailabilityVerifyService {
             if (pendingQueueCountService != null) {
                 pendingQueueCountService.invalidate(ScoringModels.PLATFORM_SOE);
             }
-            if (!companiesToRescore.isEmpty() && preScreenScoringService != null && preferenceProfileService != null) {
+            if (!companiesToRescore.isEmpty() && preScreenScoringService != null && preferenceProfileService != null
+                    && (monitorCoordinator == null || !monitorCoordinator.isMaintenanceFrozen())) {
                 try {
                     ScoringModels.PreferenceProfileDto profile = preferenceProfileService.getOrCreateActiveProfile();
                     preScreenScoringService.rescoreCompaniesJobsAllTracks(ScoringModels.PLATFORM_SOE, companiesToRescore, profile);
@@ -475,6 +490,11 @@ public class JobAvailabilityVerifyService {
         try {
             for (int i = 0; i < run.items.size(); i++) {
                 MutableItem item = run.items.get(i);
+                if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+                    markRemainingSkipped(run, i, "系统处于维护冻结状态，核验已自动中止");
+                    run.state = "STOPPED";
+                    break;
+                }
                 if (run.stopRequested.get()) {
                     markRemainingSkipped(run, i, "已手动停止核验");
                     run.state = "STOPPED";
@@ -501,6 +521,12 @@ public class JobAvailabilityVerifyService {
                 } catch (Exception e) {
                     log.warn("核验 {} 岗位状态异常 (id={}): {}", platform, job.getId(), e.getMessage());
                     detail = PlatformCommFetcher.FetchedJobDetail.error("读取原页失败：" + e.getMessage());
+                }
+
+                if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+                    markRemainingSkipped(run, i, "系统处于维护冻结状态，已放弃写入本次核验结果");
+                    run.state = "STOPPED";
+                    break;
                 }
 
                 if (detail == null) {
@@ -690,7 +716,8 @@ public class JobAvailabilityVerifyService {
             run.currentJobName = null;
             run.waitingNext = false;
             run.finishedAt = Instant.now().toString();
-            if (!companiesToRescore.isEmpty() && preScreenScoringService != null && preferenceProfileService != null) {
+            if (!companiesToRescore.isEmpty() && preScreenScoringService != null && preferenceProfileService != null
+                    && (monitorCoordinator == null || !monitorCoordinator.isMaintenanceFrozen())) {
                 try {
                     ScoringModels.PreferenceProfileDto profile = preferenceProfileService.getOrCreateActiveProfile();
                     preScreenScoringService.rescoreCompaniesJobsAllTracks(platform, companiesToRescore, profile);

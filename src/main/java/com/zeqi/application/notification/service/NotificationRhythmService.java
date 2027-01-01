@@ -44,6 +44,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -86,6 +87,7 @@ public class NotificationRhythmService {
     private final JobChangeLogService jobChangeLogService;
     private final JobTrackService jobTrackService;
     private final AtomicBoolean digestInFlight = new AtomicBoolean();
+    private final AtomicInteger instantPushInFlight = new AtomicInteger(0);
     private final Set<String> alertsInFlight = ConcurrentHashMap.newKeySet();
 
     @Autowired(required = false)
@@ -95,6 +97,12 @@ public class NotificationRhythmService {
 
     @Autowired(required = false)
     private ObjectProvider<PlatformMonitorPluginRegistry> monitorPlugins;
+    @Autowired(required = false)
+    private com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator;
+
+    public void setMonitorCoordinatorForTesting(com.zeqi.worker.scheduler.PlatformMonitorCoordinator monitorCoordinator) {
+        this.monitorCoordinator = monitorCoordinator;
+    }
 
     public void setCommSnapshotMapperForTesting(PlatformCommSnapshotMapper commSnapshotMapper) {
         this.commSnapshotMapper = commSnapshotMapper;
@@ -119,9 +127,16 @@ public class NotificationRhythmService {
         this.jobTrackService = jobTrackService;
     }
 
+    private boolean isMaintenanceFrozen() {
+        return monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen();
+    }
+
     // ==================== 节奏 1：高分新岗即时推送（全 4 平台） ====================
 
     public void onPlatformScanCompletedAsync(String platform, Map<Long, List<Long>> newJobIdsByTrack, List<Long> fallbackNewJobIds) {
+        if (isMaintenanceFrozen()) {
+            return;
+        }
         if ((newJobIdsByTrack == null || newJobIdsByTrack.isEmpty())
                 && (fallbackNewJobIds == null || fallbackNewJobIds.isEmpty())) {
             return;
@@ -130,6 +145,9 @@ public class NotificationRhythmService {
         List<Long> safeFallback = fallbackNewJobIds != null ? new ArrayList<>(fallbackNewJobIds) : List.of();
         CompletableFuture.runAsync(() -> {
             try {
+                if (isMaintenanceFrozen()) {
+                    return;
+                }
                 evaluateAndPushNewJobs(platform, safeByTrack, safeFallback, LocalDateTime.now());
             } catch (Exception e) {
                 log.warn("扫描后评估高分即时推送异常 (platform={}): {}", platform, e.getMessage());
@@ -138,6 +156,26 @@ public class NotificationRhythmService {
     }
 
     public synchronized DispatchSummary evaluateAndPushNewJobs(
+            String platform,
+            Map<Long, List<Long>> newJobIdsByTrack,
+            List<Long> fallbackNewJobIds,
+            LocalDateTime now
+    ) {
+        if (isMaintenanceFrozen()) {
+            return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停即时推送").outcomes(List.of()).build();
+        }
+        instantPushInFlight.incrementAndGet();
+        try {
+            if (isMaintenanceFrozen()) {
+                return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停即时推送").outcomes(List.of()).build();
+            }
+            return doEvaluateAndPushNewJobs(platform, newJobIdsByTrack, fallbackNewJobIds, now);
+        } finally {
+            instantPushInFlight.decrementAndGet();
+        }
+    }
+
+    private DispatchSummary doEvaluateAndPushNewJobs(
             String platform,
             Map<Long, List<Long>> newJobIdsByTrack,
             List<Long> fallbackNewJobIds,
@@ -246,6 +284,25 @@ public class NotificationRhythmService {
             int remindDays,
             LocalDateTime now
     ) {
+        if (isMaintenanceFrozen()) {
+            return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停截止提醒推送").outcomes(List.of()).build();
+        }
+        instantPushInFlight.incrementAndGet();
+        try {
+            if (isMaintenanceFrozen()) {
+                return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停截止提醒推送").outcomes(List.of()).build();
+            }
+            return doDispatchSoeDeadlineReminder(expiringJobs, remindDays, now);
+        } finally {
+            instantPushInFlight.decrementAndGet();
+        }
+    }
+
+    private DispatchSummary doDispatchSoeDeadlineReminder(
+            List<BossJobDataEntity> expiringJobs,
+            int remindDays,
+            LocalDateTime now
+    ) {
         if (expiringJobs == null || expiringJobs.isEmpty()) {
             return DispatchSummary.builder().skipped(true).message("无临近截止央国企岗位").outcomes(List.of()).build();
         }
@@ -293,9 +350,10 @@ public class NotificationRhythmService {
     }
 
     public void onAiDeepEvaluationCompletedAsync(String platform, BossJobDataEntity job, JobEvaluationEntity eval, long trackId) {
-        if (job == null || eval == null) return;
+        if (job == null || eval == null || isMaintenanceFrozen()) return;
         CompletableFuture.runAsync(() -> {
             try {
+                if (isMaintenanceFrozen()) return;
                 evaluateAndPushAiUpgrade(platform, job, eval, trackId, LocalDateTime.now());
             } catch (Exception e) {
                 log.warn("AI 研判后高分即时推送异常: {}", e.getMessage());
@@ -304,6 +362,27 @@ public class NotificationRhythmService {
     }
 
     public synchronized DispatchSummary evaluateAndPushAiUpgrade(
+            String platform,
+            BossJobDataEntity job,
+            JobEvaluationEntity eval,
+            long trackId,
+            LocalDateTime now
+    ) {
+        if (isMaintenanceFrozen()) {
+            return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停 AI 升档推送").outcomes(List.of()).build();
+        }
+        instantPushInFlight.incrementAndGet();
+        try {
+            if (isMaintenanceFrozen()) {
+                return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停 AI 升档推送").outcomes(List.of()).build();
+            }
+            return doEvaluateAndPushAiUpgrade(platform, job, eval, trackId, now);
+        } finally {
+            instantPushInFlight.decrementAndGet();
+        }
+    }
+
+    private DispatchSummary doEvaluateAndPushAiUpgrade(
             String platform,
             BossJobDataEntity job,
             JobEvaluationEntity eval,
@@ -399,8 +478,14 @@ public class NotificationRhythmService {
     // ==================== 异常告警（全 4 平台统一冷却） ====================
 
     public void onPlatformAlertAsync(String platform, String eventType, String detail) {
+        if (isMaintenanceFrozen()) {
+            return;
+        }
         CompletableFuture.runAsync(() -> {
             try {
+                if (isMaintenanceFrozen()) {
+                    return;
+                }
                 sendPlatformAlert(platform, eventType, detail, LocalDateTime.now());
             } catch (Exception e) {
                 log.warn("发送平台异常告警失败 (platform={}, event={}): {}", platform, eventType, e.getMessage());
@@ -409,6 +494,9 @@ public class NotificationRhythmService {
     }
 
     public DispatchSummary sendPlatformAlert(String platform, String eventType, String detail, LocalDateTime now) {
+        if (isMaintenanceFrozen()) {
+            return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停平台告警推送").outcomes(List.of()).build();
+        }
         NotificationPolicyDto policy = dispatchService.getPolicy();
         if (!policy.isEnabled() || !policy.isAlertEnabled()) {
             return DispatchSummary.builder().skipped(true).message("平台异常告警未开启").outcomes(List.of()).build();
@@ -429,6 +517,9 @@ public class NotificationRhythmService {
             return DispatchSummary.builder().skipped(true).message("相同告警正在发送").outcomes(List.of()).build();
         }
         try {
+            if (isMaintenanceFrozen()) {
+                return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停平台告警推送").outcomes(List.of()).build();
+            }
             if (dispatchService.hasSentRecentDedupKey(dedupKey, policy.getAlertCooldownMinutes())) {
                 return DispatchSummary.builder().skipped(true).message("告警冷却中，跳过重复提醒").outcomes(List.of()).build();
             }
@@ -478,6 +569,9 @@ public class NotificationRhythmService {
 
     @Scheduled(fixedDelay = 30_000, initialDelay = 45_000)
     public void tickDailyDigest() {
+        if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+            return;
+        }
         NotificationPolicyDto policy = dispatchService.getPolicy();
         if (!policy.isEnabled() || !policy.isDigestEnabled()
                 || dueDigestSlots(LocalDateTime.now(), policy).isEmpty()
@@ -485,6 +579,9 @@ public class NotificationRhythmService {
 
         Thread.startVirtualThread(() -> {
             try {
+                if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+                    return;
+                }
                 processScheduledDigestTick(LocalDateTime.now());
             } catch (Exception e) {
                 log.warn("每日简报定时发送失败: {}", e.getClass().getSimpleName());
@@ -495,6 +592,9 @@ public class NotificationRhythmService {
     }
 
     public DispatchSummary processScheduledDigestTick(LocalDateTime now) {
+        if (monitorCoordinator != null && monitorCoordinator.isMaintenanceFrozen()) {
+            return null;
+        }
         NotificationPolicyDto policy = dispatchService.getPolicy();
         if (!policy.isEnabled() || !policy.isDigestEnabled()) {
             return null;
@@ -544,6 +644,10 @@ public class NotificationRhythmService {
                 subscribed, next, digestInFlight.get(), recent);
     }
 
+    public boolean isDeliveryInFlight() {
+        return digestInFlight.get() || !alertsInFlight.isEmpty() || instantPushInFlight.get() > 0;
+    }
+
     public void changeDigestPlan(Long revision, Boolean enabled, List<String> times) {
         var current = dispatchService.readStoredPolicy();
         if (revision == null || !revision.equals(current.getRevision())) {
@@ -572,11 +676,22 @@ public class NotificationRhythmService {
     }
 
     public DispatchSummary sendDailyDigestNow() {
-        LocalDateTime now = LocalDateTime.now();
-        NotificationPolicyDto policy = dispatchService.readStoredPolicy();
-        DigestPreviewDto preview = buildDailyDigest(now, policy);
-        String manualKey = "DIGEST_MANUAL:" + now.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
-        return dispatchDigestMessage(preview, manualKey, true);
+        if (isMaintenanceFrozen()) {
+            return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停手动简报推送").outcomes(List.of()).build();
+        }
+        instantPushInFlight.incrementAndGet();
+        try {
+            if (isMaintenanceFrozen()) {
+                return DispatchSummary.builder().skipped(true).message("系统维护冻结中，已暂停手动简报推送").outcomes(List.of()).build();
+            }
+            LocalDateTime now = LocalDateTime.now();
+            NotificationPolicyDto policy = dispatchService.readStoredPolicy();
+            DigestPreviewDto preview = buildDailyDigest(now, policy);
+            String manualKey = "DIGEST_MANUAL:" + now.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+            return dispatchDigestMessage(preview, manualKey, true);
+        } finally {
+            instantPushInFlight.decrementAndGet();
+        }
     }
 
     private DispatchSummary dispatchDigestMessage(DigestPreviewDto preview, String dedupKey, boolean ignoreGlobalEnabled) {

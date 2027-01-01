@@ -566,6 +566,11 @@ class JobTrackMultiDirectionTest {
         var first = env.resumeService.saveJobSuggestion(motherId, suggestionForTrack(primary.getId(), "方向 A 的开场白"));
         var second = env.resumeService.saveJobSuggestion(motherId, suggestionForTrack(other.getId(), "方向 B 的开场白"));
 
+        assertNull(env.resumeService.findTailoredResumeForJob("boss",123L));
+        for (var draft : List.of(legacy,first,second)) {
+            env.resumeService.changeTailored(draft.resume().getId(),"accept",new ResumeModels.VersionAction(
+                    draft.resume().getUpdatedAt(),null,null,null,null,null,null,null));
+        }
         assertEquals(legacy.resume().getId(), env.resumeService.findTailoredResumeForJob("boss", 123L).getId());
         assertNotEquals(first.resume().getId(), second.resume().getId());
         var b = ResumeResolutionService.ResumeContext.forJobAndTrack("boss", 123L, other.getId(), null, null);

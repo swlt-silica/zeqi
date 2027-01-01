@@ -411,6 +411,25 @@ public class JobTrackService {
         return createTrackInternal(req, null);
     }
 
+    /** 档案派生仅带入求职意向，不把自评或日薪数字写进月薪、技能或自动打招呼配置。 */
+    public JobTrackDto createPlannedTrack(String name, List<String> natures, Integer minK, Integer maxK) {
+        return createTrackInternal(CreateJobTrackRequest.builder().name(name).autoGreet(false)
+                .enabled(false).applyResumeDraft(false).build(), seed -> {
+            seed.setPreferredJobNatures(new ArrayList<>(natures));
+            seed.setJobType(JobNatureClassifier.toLegacyBossJobTypeLabel(natures));
+            // 主方向月薪底线不应否决日薪实习或新方向目标区间内的岗位。
+            Integer floor = seed.getHardFloorSalaryK();
+            Integer target = minK != null ? minK : maxK;
+            if (JobNatureClassifier.includesIntern(natures) || (floor != null && target != null && floor > target)) {
+                seed.setHardFloorSalaryK(null);
+            }
+            if (!JobNatureClassifier.isPureIntern(seed)) {
+                seed.setExpectedSalaryMinK(minK);
+                seed.setExpectedSalaryMaxK(maxK);
+            }
+        });
+    }
+
     private JobTrackDto createTrackInternal(CreateJobTrackRequest req, Consumer<PreferenceProfileDto> profileCustomizer) {
         if (req == null) throw new IllegalArgumentException("创建求职岗位参数不能为空");
         String cleanName = sanitizeName(req.getName());
@@ -507,7 +526,7 @@ public class JobTrackService {
             seed.setActiveResumeId(boundResumeId);
             if (req.isApplyResumeDraft() && userResumeService != null) {
                 try {
-                    UserResumeService.ResumeDetailResult detail = userResumeService.getResumeDetail(boundResumeId);
+                    UserResumeService.ResumeDetailResult detail = userResumeService.evidenceForScoring(boundResumeId);
                     ParsedResumeDraftDto draft = detail.draft();
                     if (draft != null) {
                         if (draft.getCoreSkills() != null && !draft.getCoreSkills().isEmpty()) {
@@ -738,6 +757,10 @@ public class JobTrackService {
         try {
             UserResumeService.ResumeDetailResult detail = userResumeService.getResumeDetail(resumeId);
             if (detail == null) return new ResumeDerivedText("", "");
+            if ("AI_OPTIMIZED".equals(detail.resume().getGeneratedOrigin())) {
+                var source = userResumeService.readAiResumeSource(resumeId);
+                return new ResumeDerivedText(source==null ? "" : source.text(),"");
+            }
             String md = detail.draft() != null
                     && detail.draft().getStructuredMarkdown() != null
                     && !detail.draft().getStructuredMarkdown().isBlank()
@@ -2260,8 +2283,8 @@ public class JobTrackService {
         if (resumeId == null || resumeId <= 0) return null;
         if (userResumeMapper == null) return resumeId;
         UserResumeEntity entity = userResumeMapper.selectById(resumeId);
-        if (entity == null) {
-            throw new IllegalArgumentException("所选简历母版不存在，请刷新后重选");
+        if (entity == null || "TAILORED".equals(entity.getResumeKind())) {
+            throw new IllegalArgumentException("请选择有效的简历母版");
         }
         return entity.getId();
     }
@@ -2489,7 +2512,7 @@ public class JobTrackService {
         if (targetResumeId == null) {
             throw new IllegalArgumentException("请先上传本地简历或从平台同步在线简历");
         }
-        UserResumeService.ResumeDetailResult resumeDetail = userResumeService.getResumeDetail(targetResumeId);
+        UserResumeService.ResumeDetailResult resumeDetail = userResumeService.evidenceForScoring(targetResumeId);
         if (resumeDetail == null || resumeDetail.resume() == null
                 || "TAILORED".equalsIgnoreCase(resumeDetail.resume().getResumeKind())) {
             throw new IllegalArgumentException("未找到指定的母版简历");

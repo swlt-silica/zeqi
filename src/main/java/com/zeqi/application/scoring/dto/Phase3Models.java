@@ -306,11 +306,16 @@ public final class Phase3Models {
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ResumeTailorPackDto {
+        private Long savedResumeId;
+        private boolean pending;
+        private LocalDateTime updatedAt;
         private LocalDateTime generatedAt;
         private LocalDateTime sourceAnalyzedAt;
         private Long sourceScoringRevision;
         private String sourceJobInputHash;
         private LocalDateTime sourceResumeUpdatedAt;
+        private Long evidenceResumeId;
+        private LocalDateTime evidenceResumeUpdatedAt;
         private boolean explicitSourceResume;
         private boolean stale;
         private String modelUsed;

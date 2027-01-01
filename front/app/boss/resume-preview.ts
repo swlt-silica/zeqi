@@ -5,6 +5,7 @@ export type BossResumeSelection = {
   trackId: number | null
   source: string
   imageSha256: string | null
+  imagePredatesSuggestion?: boolean
 }
 
 export type BossResumePreview = {
@@ -12,6 +13,7 @@ export type BossResumePreview = {
   title: string | null
   source: string
   hasImage: boolean
+  imagePredatesSuggestion?: boolean
   imageUrl: string | null
   directGreetingText: string | null
   selection: BossResumeSelection

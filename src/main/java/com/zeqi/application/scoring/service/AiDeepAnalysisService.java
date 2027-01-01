@@ -141,6 +141,10 @@ public class AiDeepAnalysisService {
     @Autowired(required = false)
     private UserResumeService userResumeService;
 
+    @Autowired(required=false)
+    @org.springframework.context.annotation.Lazy
+    private ResumeTailorService resumeTailorService;
+
     @Autowired(required = false)
     private JobTrackService jobTrackService;
 
@@ -400,7 +404,7 @@ public class AiDeepAnalysisService {
         List<RedFlagDto> redFlags = CompanyResearchService.parseRedFlags(eval.getRedFlagsJson());
         List<InterviewQuestionDto> questions = parseInterviewQuestions(eval.getInterviewQuestionsJson());
         InterviewPrepPackDto interviewPrep = parseInterviewPrep(eval.getInterviewPrepJson());
-        ResumeTailorPackDto resumeTailor = parseResumeTailor(eval.getResumeTailorJson());
+        ResumeTailorPackDto resumeTailor = readTailor(normPlatform,job,eval,effectiveTrackId);
         List<EvidenceItemDto> evidences = signals != null && signals.getEvidences() != null
                 ? signals.getEvidences() : Collections.emptyList();
 
@@ -442,26 +446,6 @@ public class AiDeepAnalysisService {
         if (interviewPrep != null && reportContextStale) interviewPrep.setStale(true);
         if (resumeTailor != null) {
             markResumeTailorStaleness(resumeTailor, eval, profile, resumeTailorJobInputHash(job), reportContextStale);
-            if (!resumeTailor.isStale()
-                    && (!isNonBlank(resumeTailor.getTailoredResumeMarkdown())
-                    || ResumeTailorService.needsLegacySynthesisUpgrade(resumeTailor.getTailoredResumeMarkdown()))) {
-                String beforeMd = resumeTailor.getTailoredResumeMarkdown();
-                String upgradedMd;
-                if (!resumeTailor.isExplicitSourceResume()) {
-                    if (!isNonBlank(resumeTailor.getSourceResumeTitle())) {
-                        resumeTailor.setSourceResumeTitle(resume.title());
-                    }
-                    upgradedMd = buildTailoredResumeMarkdown(
-                            job, profile, resume.sanitizedText(), resumeTailor, resume.projects());
-                } else {
-                    String conservative = sanitizeTailoredResumeMarkdownInPlace(beforeMd, resumeTailor.getRewriteSuggestions());
-                    upgradedMd = UserResumeService.isConservativeSanitizationIntact(beforeMd, conservative) ? conservative : "";
-                }
-                if (isNonBlank(upgradedMd) && !upgradedMd.equals(beforeMd)) {
-                    resumeTailor.setTailoredResumeMarkdown(upgradedMd);
-                    persistUpgradedResumeTailorIfUnchanged(eval, resumeTailor);
-                }
-            }
         }
         boolean webEnabled = !scopeChanged && (signals != null ? signals.isWebSearchEnabled()
                 : (snapshot != null && snapshot.isWebSearchEnabled()));
@@ -613,7 +597,7 @@ public class AiDeepAnalysisService {
     }
 
     /**
-     * Stage 3：一岗一策按需生成「简历微调与导出方案」并持久化到 job_evaluation.resume_tailor_json。
+     * Stage 3 复用简历中心候选稿，旧报告字段只读。
      * 以脱敏简历为事实来源，结合目标 JD 与 Stage 1 要点提供投递前复核用的草稿。
      */
     public ResumeTailorPackDto generateResumeTailorForBossJob(Long jobId, boolean forceRegenerate) {
@@ -629,6 +613,11 @@ public class AiDeepAnalysisService {
     }
 
     public ResumeTailorPackDto generateResumeTailorForJob(String platform, Long jobId, boolean forceRegenerate, Long resumeId, Long requestedTrackId) {
+        return generateResumeTailorForJob(platform,jobId,forceRegenerate,resumeId,requestedTrackId,null,false);
+    }
+
+    public ResumeTailorPackDto generateResumeTailorForJob(String platform, Long jobId, boolean forceRegenerate,
+            Long resumeId, Long requestedTrackId, LocalDateTime expected, boolean checkClient) {
         String normPlatform = ScoringModels.normalizePlatform(platform);
         if (jobId == null) {
             throw new IllegalArgumentException("请提供有效的岗位 ID");
@@ -644,13 +633,13 @@ public class AiDeepAnalysisService {
             throw new IllegalStateException("该岗位正在生成简历微调方案，请稍后刷新");
         }
         try {
-            return generateResumeTailor(normPlatform, job, jobKey, forceRegenerate, resumeId, effectiveTrackId);
+            return generateResumeTailor(normPlatform, job, jobKey, forceRegenerate, resumeId, effectiveTrackId,expected,checkClient);
         } finally {
             resumeTailorsInProgress.remove(lockKey);
         }
     }
 
-    private ResumeTailorPackDto generateResumeTailor(String normPlatform, BossJobDataEntity job, String jobKey, boolean forceRegenerate, Long explicitResumeId, long effectiveTrackId) {
+    private ResumeTailorPackDto generateResumeTailor(String normPlatform, BossJobDataEntity job, String jobKey, boolean forceRegenerate, Long explicitResumeId, long effectiveTrackId, LocalDateTime expected, boolean checkClient) {
         String researchKey = researchKeyForJob(job);
         FollowUpInputs inputs = readFollowUpInputs(normPlatform, jobKey, researchKey, effectiveTrackId);
         JobEvaluationEntity eval = inputs.evaluation();
@@ -674,179 +663,90 @@ public class AiDeepAnalysisService {
         boolean explicitSource = explicitResumeId != null;
         MotherResumeFacts chosenResume = explicitSource
                 ? loadMotherResumeFacts(profile, effectiveTrackId, explicitResumeId) : trackResume;
-        ParsedResumeDraftDto draft = chosenResume.draft();
-        PreferenceProfileDto resumeFacts = explicitSource
-                ? (draft == null ? PreferenceProfileDto.builder().build() : PreferenceProfileDto.builder()
-                        .userDegree(draft.getUserDegree())
-                        .homeCity(draft.getHomeCity())
-                        .targetRoles(draft.getSuggestedTargetRoles())
-                        .coreSkills(draft.getCoreSkills())
-                        .bonusSkills(draft.getBonusSkills())
-                        .build())
-                : profile;
-        String sanitizedResume = chosenResume.sanitizedText();
-        Long sourceResumeId = chosenResume.resumeId();
-        LocalDateTime sourceResumeUpdatedAt = chosenResume.updatedAt();
-        if (!forceRegenerate && isNonBlank(eval.getResumeTailorJson())) {
-            ResumeTailorPackDto cached = parseResumeTailor(eval.getResumeTailorJson());
-            if (cached != null) {
-                boolean sameResume = cached.isExplicitSourceResume() == explicitSource
-                        && Objects.equals(sourceResumeId, cached.getSourceResumeId());
-                markResumeTailorStaleness(cached, eval, profile, jobInputHash, reportContextStale);
-                if (!cached.isStale() && sameResume) {
-                    if (!isNonBlank(cached.getTailoredResumeMarkdown())
-                            || ResumeTailorService.needsLegacySynthesisUpgrade(cached.getTailoredResumeMarkdown())) {
-                        String beforeMd = cached.getTailoredResumeMarkdown();
-                        String upgradedMd = buildTailoredResumeMarkdown(
-                                job, resumeFacts, sanitizedResume, cached, chosenResume.projects());
-                        if (isNonBlank(upgradedMd) && !upgradedMd.equals(beforeMd)) {
-                            cached.setTailoredResumeMarkdown(upgradedMd);
-                            persistUpgradedResumeTailorIfUnchanged(eval, cached);
-                        }
-                    }
-                    return cached;
-                }
+        if (!forceRegenerate) {
+            var cached = readTailor(normPlatform,job,eval,effectiveTrackId);
+            if (cached!=null && explicitSource==cached.isExplicitSourceResume()
+                    && Objects.equals(chosenResume.selectedId(),cached.getSourceResumeId())) {
+                markResumeTailorStaleness(cached,eval,profile,jobInputHash,reportContextStale);
+                if (!cached.isStale()) return cached;
             }
         }
-        if (llmCaller == null) {
-            throw new IllegalStateException("AI 调用组件未初始化");
+        if (userResumeService==null) throw new IllegalStateException("简历中心未就绪");
+        var engine = resumeTailorService;
+        if (engine==null || customCallerInjected) {
+            engine = new ResumeTailorService(userResumeService,aiService,null);
+            if (customCallerInjected) engine.setLlmCaller((s,u,j,t)->llmCaller.call(s,u,j,t));
         }
-
-        // 兼容较早版本只重算了 AI 分数、未更新 AI 报告评分版本的记录。
-        if (!Objects.equals(profile.getScoringRevision(), eval.getScoringRevision())) {
-            Map<String, DimensionScore> dimensions = PreScreenScoringService.parseDimensions(eval.getDimensionScoresJson());
-            if (!dimensions.isEmpty()) {
-                ScoreAggregationResult score = PreScreenScoringService.reweightEvaluation(eval, dimensions, profile);
-                eval.setTotalScore(score.getTotalScore());
-                eval.setGrade(score.getGrade());
-            }
+        Long track = jobTrackService==null ? null : effectiveTrackId;
+        // 评分只读原始证据，工作区仍归用户实际选择的那份母版。
+        var selected = Objects.equals(chosenResume.selectedId(),chosenResume.resumeId()) ? null
+                : userResumeService.getResumeDetail(chosenResume.selectedId()).resume();
+        var dto = ResumeModels.ResumeTailorWorkbenchDto.builder().mode("JOB").targetPlatform(normPlatform)
+                .targetJobId(job.getId()).targetTrackId(track).targetJobTitle(job.getJobName()).targetCompanyName(job.getCompanyName())
+                .targetSalary(job.getSalary()).targetLocation(job.getLocation()).sourceJobInputHash(jobInputHash)
+                .sourceResumeId(chosenResume.selectedId()).sourceResumeTitle(selected==null ? chosenResume.title() : selected.getTitle())
+                .sourceResumeUpdatedAt(selected==null ? chosenResume.updatedAt() : selected.getUpdatedAt())
+                .evidenceResumeId(chosenResume.resumeId()).evidenceResumeUpdatedAt(chosenResume.updatedAt())
+                .explicitSourceResume(explicitSource)
+                .sourceAnalyzedAt(eval.getAnalyzedAt()).sourceScoringRevision(profile.getScoringRevision()).build();
+        String hints = safe(job.getJobDescription()) + "\n" + safe(job.getJobLabels()) + "\n";
+        if (!explicitSource && allowsStageOneProse(inputs.companyUserNotes(),sourceSnapshot))
+            hints += "研判参考：" + truncate(safe(eval.getSignalsJson()),800);
+        if (explicitSource && chosenResume.draft()!=null)
+            hints += "\n学历：" + safe(chosenResume.draft().getUserDegree());
+        try {
+            var result = engine.generate(ResumeModels.TailorResumeRequest.builder().expectedUpdatedAt(expected)
+                    .expectNew(checkClient && expected==null).build(),dto,chosenResume.sanitizedText(),hints,()->{
+                var current = findExistingAiEvaluation(normPlatform,jobKey,effectiveTrackId);
+                if (!sameStageOneSnapshot(eval,current)) throw new ResumeVersionConflictException("生成期间研判已更新，请重新生成");
+                requireCurrentInputs(profile,current.getCompanyResearchKey(),inputs.sourceKey(),current.getCompanyCacheVersion(),
+                        inputs.companyUserNotes(),effectiveTrackId,trackResume.fingerprint());
+                var currentJob = loadPlatformJobById(normPlatform,job.getId());
+                if (currentJob==null || !jobKey.equals(BossService.buildBossJobKey(currentJob))
+                        || !jobInputHash.equals(resumeTailorJobInputHash(currentJob)))
+                    throw new ResumeVersionConflictException("生成期间岗位信息已更新，请按最新 JD 重新生成");
+                if (explicitSource && !Objects.equals(chosenResume.fingerprint(),
+                        loadMotherResumeFacts(profile,effectiveTrackId,explicitResumeId).fingerprint()))
+                    throw new ResumeVersionConflictException("生成期间简历母版已更新，请重新生成");
+            });
+            return asPack(result,result.getSavedResumeId(),result.getExpectedTailoredUpdatedAt(),true,job,eval);
+        } catch (ResumeTailorService.SuggestionSaveException ex) {
+            if (ex.getCause() instanceof RuntimeException cause) throw cause;
+            throw ex;
         }
-
-        List<ParsedResumeProjectDto> structuredProjects = chosenResume.projects();
-        // Stage 1 的经历证据来自当时参与研判的简历。显式选择另一份母版时只使用所选母版的事实。
-        boolean useStageOneDetails = !explicitSource && allowsStageOneProse(inputs.companyUserNotes(), sourceSnapshot);
-
-        String sysPrompt = buildResumeTailorSystemPrompt();
-        String userPrompt = buildResumeTailorUserPrompt(job, resumeFacts, sanitizedResume, structuredProjects, eval,
-                useStageOneDetails ? stage1Signals : null, useStageOneDetails ? redFlags : List.of());
-
-        AiService.AiChatResult chatResult = (!customCallerInjected && aiService != null)
-                ? aiService.sendLongChatCompletion(AiScene.RESUME_OPTIMIZE, sysPrompt, userPrompt, true)
-                : llmCaller.call(sysPrompt, userPrompt, true, LLM_TIMEOUT_SECONDS);
-        JSONObject root = parseOrRepairJson(chatResult.content(), "简历微调方案",
-                AiDeepAnalysisService::validateResumeTailor, AiScene.RESUME_OPTIMIZE);
-
-        LocalDateTime now = LocalDateTime.now();
-        ResumeTailorPackDto pack = parseResumeTailorResponse(root, chatResult.modelUsed(), now);
-        pack.setSourceAnalyzedAt(eval.getAnalyzedAt());
-        pack.setSourceScoringRevision(profile.getScoringRevision());
-        pack.setSourceJobInputHash(jobInputHash);
-        pack.setSourceResumeId(sourceResumeId);
-        pack.setSourceResumeUpdatedAt(sourceResumeUpdatedAt);
-        pack.setExplicitSourceResume(explicitSource);
-        pack.setSourceResumeTitle(chosenResume.title());
-        pack.setStale(false);
-        pack.setMarkdownExport(buildResumeTailorMarkdown(job, eval, stage1Signals, pack));
-        pack.setTailoredResumeMarkdown(buildTailoredResumeMarkdown(job, resumeFacts, sanitizedResume, pack, structuredProjects));
-
-        String tailorJson = writeJson(pack);
-        if (evaluationMapper != null) {
-            ScoringWriteLock.executeInWriteTransaction(
-                    transactionManager,
-                    () -> evaluationMapper.update(null, new UpdateWrapper<JobEvaluationEntity>()
-                            .setSql("id = id").apply("1 = 0")),
-                    () -> {
-                        JobEvaluationEntity current = findExistingAiEvaluation(normPlatform, jobKey, effectiveTrackId);
-                        if (!sameStageOneSnapshot(eval, current)) {
-                            throw new IllegalStateException("生成期间岗位研判已更新，请从最新报告重新生成简历微调方案");
-                        }
-                        requireCurrentInputs(profile, current.getCompanyResearchKey(),
-                                inputs.sourceKey(), current.getCompanyCacheVersion(), inputs.companyUserNotes(), effectiveTrackId, trackResume.fingerprint());
-                        BossJobDataEntity currentJob = loadPlatformJobById(normPlatform, job.getId());
-                        if (currentJob == null || !jobKey.equals(BossService.buildBossJobKey(currentJob))
-                                || !jobInputHash.equals(resumeTailorJobInputHash(currentJob))) {
-                            throw new IllegalStateException("生成期间岗位信息已更新，请按最新 JD 重新生成简历微调方案");
-                        }
-                        if (explicitSource && !Objects.equals(chosenResume.fingerprint(),
-                                loadMotherResumeFacts(profile, effectiveTrackId, explicitResumeId).fingerprint())) {
-                            throw new IllegalStateException("生成期间简历母版已更新，请按最新简历重新生成");
-                        }
-                        evaluationMapper.update(null, new UpdateWrapper<JobEvaluationEntity>()
-                                .eq("id", current.getId()).set("resume_tailor_json", tailorJson).set("updated_at", now));
-                        return 1;
-                    }
-            );
-        }
-        log.info("Stage 3 一岗一策简历微调方案生成完成: jobId={}, company={}, job={}, rewrites={}, keywords={}",
-                job.getId(), job.getCompanyName(), job.getJobName(),
-                pack.getRewriteSuggestions().size(), pack.getKeywordAlignments().size());
-
-        // 自动无感同步落盘至「简历中心 → AI 岗位定制版」（同岗位原地更新，同步生成 Boss 配套图片简历）
-        autoSyncStage3ToResumeCenter(normPlatform, job, eval, pack, effectiveTrackId);
-        return pack;
     }
 
-    private void autoSyncStage3ToResumeCenter(
-            String normPlatform,
-            BossJobDataEntity job,
-            JobEvaluationEntity eval,
-            ResumeTailorPackDto pack,
-            long effectiveTrackId
-    ) {
-        if (userResumeService == null || job == null || job.getId() == null || pack == null) {
-            return;
+    private ResumeTailorPackDto readTailor(String platform, BossJobDataEntity job, JobEvaluationEntity eval, long trackId) {
+        Long track = jobTrackService == null ? null : trackId;
+        if (userResumeService != null) {
+            var row = userResumeService.advisorWorkspace(platform,job.getId(),track);
+            if (row!=null) {
+                var detail = userResumeService.getResumeDetail(row.getId());
+                var dto = detail.resume().getPendingCandidate()!=null ? detail.resume().getPendingCandidate() : detail.tailorReport();
+                if (dto==null) dto=ResumeModels.ResumeTailorWorkbenchDto.builder()
+                        .sourceResumeId(row.getParentResumeId()).targetJobTitle(row.getTargetJobTitle())
+                        .tailoredMarkdown(row.getStructuredMarkdown()).generatedAt(row.getUpdatedAt()).build();
+                return asPack(dto,row.getId(),row.getUpdatedAt(),row.getPendingCandidateJson()!=null,job,eval);
+            }
+            if (userResumeService.wasTailorDismissed(platform,job.getId(),track)) return null;
         }
-        String md = isNonBlank(pack.getTailoredResumeMarkdown())
-                ? pack.getTailoredResumeMarkdown()
-                : pack.getMarkdownExport();
-        if (!isNonBlank(md)) {
-            return;
-        }
-        try {
-            Long targetTrackId = jobTrackService != null ? effectiveTrackId : null;
-            String summary = !pack.isExplicitSourceResume() && eval != null
-                    ? Objects.toString(eval.getTailoredGreeting(), "") : "";
-            var reportDto = com.zeqi.application.scoring.dto.ResumeModels.ResumeTailorWorkbenchDto.builder()
-                    .sourceResumeId(pack.getSourceResumeId())
-                    .sourceResumeTitle(pack.getSourceResumeTitle())
-                    .sourceResumeUpdatedAt(pack.getSourceResumeUpdatedAt())
-                    .sourceJobInputHash(pack.getSourceJobInputHash())
-                    .targetPlatform(normPlatform)
-                    .targetJobId(job.getId())
-                    .targetTrackId(targetTrackId)
-                    .targetJobTitle(safe(job.getJobName()))
-                    .targetCompanyName(safe(job.getCompanyName()))
-                    .targetSalary(safe(job.getSalary()))
-                    .targetLocation(safe(job.getLocation()))
-                    .modelUsed(pack.getModelUsed())
-                    .generatedAt(pack.getGeneratedAt())
-                    .targetPositioning(pack.getTargetPositioning())
-                    .tailoredSummary(pack.getTailoredSummary())
-                    .tailoredGreeting(summary)
-                    .tailoredMarkdown(md)
-                    .priorityOrder(pack.getPriorityOrder() != null ? pack.getPriorityOrder() : Collections.emptyList())
-                    .rewriteSuggestions(pack.getRewriteSuggestions() != null ? pack.getRewriteSuggestions() : Collections.emptyList())
-                    .keywordAlignments(pack.getKeywordAlignments() != null ? pack.getKeywordAlignments() : Collections.emptyList())
-                    .trimSuggestions(pack.getTrimSuggestions() != null ? pack.getTrimSuggestions() : Collections.emptyList())
-                    .build();
-            userResumeService.saveJobSuggestion(
-                    pack.getSourceResumeId(),
-                    com.zeqi.application.scoring.dto.ResumeModels.SaveTailoredResumeRequest.builder()
-                            .targetPlatform(normPlatform)
-                            .targetJobId(job.getId())
-                            .targetTrackId(targetTrackId)
-                            .targetJobTitle(safe(job.getJobName()))
-                            .targetCompanyName(safe(job.getCompanyName()))
-                            .tailoredMarkdown(md)
-                            .summaryText(summary)
-                            .autoRenderImage(false)
-                            .tailorReport(reportDto)
-                            .build()
-            );
-        } catch (Exception e) {
-            log.warn("Stage 3 简历微调结果自动同步至简历中心失败 (platform={}, jobId={}): {}",
-                    normPlatform, job.getId(), e.getMessage());
-        }
+        return parseResumeTailor(eval.getResumeTailorJson());
+    }
+
+    private static ResumeTailorPackDto asPack(ResumeModels.ResumeTailorWorkbenchDto dto, Long id, LocalDateTime at,
+                                               boolean pending, BossJobDataEntity job, JobEvaluationEntity eval) {
+        var pack = ResumeTailorPackDto.builder().savedResumeId(id).updatedAt(at).pending(pending)
+                .generatedAt(dto.getGeneratedAt()).modelUsed(dto.getModelUsed()).promptVersion(RESUME_TAILOR_PROMPT_VERSION)
+                .sourceJobInputHash(dto.getSourceJobInputHash()).sourceScoringRevision(dto.getSourceScoringRevision())
+                .sourceAnalyzedAt(dto.getSourceAnalyzedAt()).sourceResumeId(dto.getSourceResumeId())
+                .sourceResumeUpdatedAt(dto.getSourceResumeUpdatedAt()).sourceResumeTitle(dto.getSourceResumeTitle())
+                .evidenceResumeId(dto.getEvidenceResumeId()).evidenceResumeUpdatedAt(dto.getEvidenceResumeUpdatedAt())
+                .explicitSourceResume(dto.isExplicitSourceResume()).targetPositioning(dto.getTargetPositioning())
+                .tailoredSummary(dto.getTailoredSummary()).priorityOrder(dto.getPriorityOrder()).trimSuggestions(dto.getTrimSuggestions())
+                .rewriteSuggestions(dto.getRewriteSuggestions()).keywordAlignments(dto.getKeywordAlignments())
+                .tailoredResumeMarkdown(dto.getTailoredMarkdown()).build();
+        pack.setMarkdownExport(buildResumeTailorMarkdown(job,eval,null,pack));
+        return pack;
     }
 
     private JSONObject parseOrRepairJson(String rawContent, String reportName, Consumer<JSONObject> validate) {
@@ -893,32 +793,6 @@ public class AiDeepAnalysisService {
             }
         }
         throw new IllegalArgumentException("缺少自我介绍或可演练的预测问答");
-    }
-
-    private static void validateResumeTailor(JSONObject root) {
-        if (!hasText(root, "tailoredSummary")) {
-            throw new IllegalArgumentException("缺少定制版个人优势总结");
-        }
-        boolean hasKeyword = false;
-        JSONArray keywords = root.optJSONArray("keywordAlignments");
-        if (keywords != null) {
-            for (int i = 0; i < keywords.length(); i++) {
-                JSONObject keyword = keywords.optJSONObject(i);
-                if (!hasText(keyword, "keyword")) continue;
-                if (normalizeKeywordStatus(keyword.optString("status")) == null) {
-                    throw new IllegalArgumentException("关键词状态必须是 MATCHED、EMPHASIZE 或 GAP");
-                }
-                hasKeyword = true;
-            }
-        }
-        if (hasKeyword) return;
-        JSONArray rewrites = root.optJSONArray("rewriteSuggestions");
-        if (rewrites != null) {
-            for (int i = 0; i < rewrites.length(); i++) {
-                if (hasText(rewrites.optJSONObject(i), "suggestedRewrite")) return;
-            }
-        }
-        throw new IllegalArgumentException("缺少有效的简历改写对照或关键词对齐建议");
     }
 
     private static boolean hasText(JSONObject object, String field) {
@@ -1060,21 +934,19 @@ public class AiDeepAnalysisService {
             String jobInputHash, boolean companyCacheStale
     ) {
         tailor.setStale(companyCacheStale || Integer.valueOf(1).equals(evaluation.getStaleFlag())
-                || tailor.getSourceAnalyzedAt() == null
-                || !Objects.equals(tailor.getSourceAnalyzedAt(), evaluation.getAnalyzedAt())
+                || (tailor.getSourceAnalyzedAt()!=null && !Objects.equals(tailor.getSourceAnalyzedAt(), evaluation.getAnalyzedAt()))
                 || !Objects.equals(profile.getProfileInputHash(), evaluation.getProfileInputHash())
-                || !Objects.equals(tailor.getSourceScoringRevision(), profile.getScoringRevision())
+                || (tailor.getSourceScoringRevision()!=null && !Objects.equals(tailor.getSourceScoringRevision(), profile.getScoringRevision()))
                 || !jobInputHash.equals(tailor.getSourceJobInputHash())
                 || (tailor.getSourceResumeId() != null && (userResumeService == null
                 || !userResumeService.matchesResumeVersion(tailor.getSourceResumeId(), tailor.getSourceResumeUpdatedAt())))
+                || (tailor.getEvidenceResumeId()!=null && !Objects.equals(tailor.getSourceResumeId(),tailor.getEvidenceResumeId())
+                    && (userResumeService==null || !userResumeService.matchesResumeVersion(tailor.getEvidenceResumeId(),tailor.getEvidenceResumeUpdatedAt())))
                 || !RESUME_TAILOR_PROMPT_VERSION.equals(tailor.getPromptVersion()));
-        if (tailor.isStale()) {
-            tailor.setMarkdownExport(null);
-            tailor.setTailoredResumeMarkdown(null);
-        }
+        if (tailor.isStale()) tailor.setMarkdownExport(null);
     }
 
-    private record MotherResumeFacts(Long resumeId, String title, LocalDateTime updatedAt,
+    private record MotherResumeFacts(Long selectedId, Long resumeId, String title, LocalDateTime updatedAt,
                                      int rawLength, String sanitizedText, String fingerprint, ParsedResumeDraftDto draft) {
         List<ParsedResumeProjectDto> projects() {
             return draft != null && draft.getProjects() != null ? draft.getProjects() : List.of();
@@ -1101,7 +973,7 @@ public class AiDeepAnalysisService {
         }
         if (source == null || ResumeModels.KIND_TAILORED.equalsIgnoreCase(source.kind())) {
             String raw = profile != null ? Objects.toString(profile.getResumeText(), "") : "";
-            return new MotherResumeFacts(null, null, null, raw.length(), ResumeSanitizer.sanitizeForExternalAi(raw), null, null);
+            return new MotherResumeFacts(null, null, null, null, raw.length(), ResumeSanitizer.sanitizeForExternalAi(raw), null, null);
         }
         String raw = Objects.toString(source.text(), "");
         String sanitized = ResumeSanitizer.sanitizeResumeForTailoring(raw, source.title());
@@ -1110,7 +982,7 @@ public class AiDeepAnalysisService {
         }
         String fingerprint = inputHash(writeJson(List.of(source.id(), safe(source.title()), raw, safe(source.fileHash()),
                 Objects.toString(source.updatedAt(), ""), writeJson(source.draft()))));
-        return new MotherResumeFacts(source.id(), source.title(), source.updatedAt(), raw.length(), sanitized, fingerprint, source.draft());
+        return new MotherResumeFacts(resumeId, source.id(), source.title(), source.updatedAt(), raw.length(), sanitized, fingerprint, source.draft());
     }
 
     static boolean allowsStageOneProse(String currentNotes, CompanySnapshotDto snapshot) {
@@ -1325,9 +1197,7 @@ public class AiDeepAnalysisService {
                         if (!isNonBlank(computed.getInterviewPrepJson()) && isNonBlank(existing.getInterviewPrepJson())) {
                             computed.setInterviewPrepJson(existing.getInterviewPrepJson());
                         }
-                        if (!isNonBlank(computed.getResumeTailorJson()) && isNonBlank(existing.getResumeTailorJson())) {
-                            computed.setResumeTailorJson(existing.getResumeTailorJson());
-                        }
+                        // 旧 resume_tailor_json 仅作历史兼容。空值由 MyBatis 默认忽略，不回写旧报告。
                         evaluationMapper.updateById(computed);
                     }
                     if (jobIntelService != null) {
@@ -2212,7 +2082,9 @@ public class AiDeepAnalysisService {
         if (json == null || json.isBlank()) return null;
         try {
             ResumeTailorPackDto pack = MAPPER.readValue(json, ResumeTailorPackDto.class);
-            if (pack == null || !isNonBlank(pack.getTailoredSummary())) return null;
+            if (pack == null) return null;
+            if (isNonBlank(pack.getTailoredResumeMarkdown()) || isNonBlank(pack.getMarkdownExport())) return pack;
+            if (!isNonBlank(pack.getTailoredSummary())) return null;
             boolean hasRewrite = pack.getRewriteSuggestions() != null
                     && pack.getRewriteSuggestions().stream().anyMatch(r -> r != null && isNonBlank(r.getSuggestedRewrite()));
             boolean hasKeyword = pack.getKeywordAlignments() != null
@@ -2495,198 +2367,6 @@ public class AiDeepAnalysisService {
         return md.toString().trim();
     }
 
-    // ==================== Stage 3：一岗一策「简历微调与导出」引擎 ====================
-
-    private static String buildResumeTailorSystemPrompt() {
-        return """
-                你是一位顶尖的技术/业务简历策略顾问，专门帮助求职者针对单个高意向目标岗位做「一岗一策」的投前简历微调，提升 HR 与用人经理 15 秒初筛命中率。
-                请基于求职者的脱敏真实简历、目标岗位完整 JD 以及 Stage 1 研判结论，产出结构化、可直接落地的微调方案。
-
-                严格铁律（必须 100% 遵守）：
-                1. 零编造底线：严禁替求职者虚构任何未在简历/技能中出现过的公司、职位、学历、项目经历、技术栈或具体数据指标！
-                2. 缺失指标占位：需要用量化结果强化说服力、但原简历未给出精确数字时，必须在改写稿中显式使用 `[待补充真实数据，如：日均请求量/响应耗时降幅]` 占位符，绝不可编造百分比或金额。
-                3. 只做真实聚焦：通过「术语对齐 JD」「核心相关经历前置排序」「重构价值表达（动作+技术选型+业务产出）」「弱化无关噪音」来放大真实竞争力。
-                4. 关键词诚实分级：keywordAlignments 中每项 status 只能是 MATCHED（原简历已明确覆盖）、EMPHASIZE（有真实基础但埋得太深，建议前置或改用 JD 同义词）、GAP（真实缺口，严禁硬塞进简历，给出诚实迁移/补齐建议）。
-                5. 成品正文纯净铁律：rewriteSuggestions[].suggestedRewrite 必须直接输出「可原样粘贴进简历正文的成品陈述句」，严禁以“建议…”“可以改为…”“建议保留…”“建议按JD顺序重排…”等指导/批注口吻开头，严禁在末尾附加“对齐JD…”“按真实掌握程度如实写，勿夸大”等元提醒，也不要用外层双引号包裹改写句；一切修改理由、排序建议或注意事项只能写入 rationale 字段。
-
-                ==================== 以下为系统受保护输出契约（必须严格遵守） ====================
-                请严格只返回一个合法 JSON 对象（不要输出 Markdown 代码块标记或多余解释）：
-                {
-                  "targetPositioning": "针对该岗的一句话简历顶部定位标签/主标题(<=80字)",
-                  "tailoredSummary": "可直接粘贴替换简历顶部「个人优势/个人总结」的定制版段落(140~280字，严格零编造)",
-                  "priorityOrder": [
-                    "建议在简历中前置展示的第1条真实项目/能力主线及排序理由(<=120字)",
-                    "建议前置展示的第2条主线..."
-                  ],
-                  "rewriteSuggestions": [
-                    {
-                      "section": "个人优势|核心技能|项目经历|工作履历",
-                      "projectName": "若改写的是下方已解析项目块中的真实项目，请原样填写该项目名称以便精准锚定；非项目类改写填空字符串 \"\"",
-                      "originalFocus": "简历当前原表述要点或偏泛的写法(<=140字)",
-                      "suggestedRewrite": "可直接粘贴进简历正文的成品改写表述（禁止出现“建议…”“对齐JD…”等指导口吻，缺指标处保留 [待补充真实数据，如：...] 占位，<=260字）",
-                      "rationale": "这样改对应 JD 的哪条诉求、为何更能打动筛选官(<=120字)"
-                    }
-                  ],
-                  "keywordAlignments": [
-                    {
-                      "keyword": "JD 核心关键词或能力项(<=36字)",
-                      "status": "MATCHED|EMPHASIZE|GAP",
-                      "actionHint": "具体微调落地动作或真实缺口应对建议(<=100字)"
-                    }
-                  ],
-                  "trimSuggestions": [
-                    "建议精简或弱化的一条与该岗弱相关的经历/技能及原因(<=120字)"
-                  ]
-                }
-                """;
-    }
-
-    private static String buildResumeTailorUserPrompt(
-            BossJobDataEntity job,
-            PreferenceProfileDto profile,
-            String sanitizedResume,
-            List<ParsedResumeProjectDto> structuredProjects,
-            JobEvaluationEntity eval,
-            AiSignalsDto signals,
-            List<RedFlagDto> redFlags
-    ) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("### 一、求职者脱敏真实简历与核心画像（唯一事实来源，严禁超范围虚构）\n");
-        if (profile != null) {
-            if (isNonBlank(profile.getUserDegree())) {
-                sb.append("- 最高学历：").append(ResumeSanitizer.sanitizeField(profile.getUserDegree())).append("\n");
-            }
-            sb.append("- 目标岗位：").append(ResumeSanitizer.joinSanitizedFields(profile.getTargetRoles(), "、")).append("\n");
-            sb.append("- 核心技能：").append(ResumeSanitizer.joinSanitizedFields(profile.getCoreSkills(), "、")).append("\n");
-            sb.append("- 加分技能：").append(ResumeSanitizer.joinSanitizedFields(profile.getBonusSkills(), "、")).append("\n");
-        }
-        sb.append("- 脱敏简历原文：\n")
-                .append(sanitizedResume.isBlank()
-                        ? "（暂未填写简历正文，请仅围绕上述核心/加分技能生成结构化微调模板，并用 [待补充真实经历/数据] 标注待填项）"
-                        : truncate(sanitizedResume, 5000))
-                .append("\n\n");
-
-        if (structuredProjects != null && !structuredProjects.isEmpty()) {
-            sb.append("### 一·B、已解析简历结构化项目块（改写项目经历时请优先在 rewriteSuggestions[].projectName 中原样锚定以下真实项目名称）\n");
-            int idx = 1;
-            for (ParsedResumeProjectDto p : structuredProjects) {
-                if (p == null || !isNonBlank(p.getName())) continue;
-                sb.append(idx++).append(". 项目名称：").append(ResumeSanitizer.sanitizeField(p.getName()));
-                if (isNonBlank(p.getPeriod())) sb.append(" | 时间：").append(ResumeSanitizer.sanitizeField(p.getPeriod()));
-                if (isNonBlank(p.getRole())) sb.append(" | 角色：").append(ResumeSanitizer.sanitizeField(p.getRole()));
-                sb.append("\n");
-                if (p.getTechStack() != null && !p.getTechStack().isEmpty()) {
-                    sb.append("   - 技能/工具：").append(ResumeSanitizer.joinSanitizedFields(p.getTechStack(), "、")).append("\n");
-                }
-                if (p.getHighlights() != null && !p.getHighlights().isEmpty()) {
-                    sb.append("   - 原始亮点：").append(ResumeSanitizer.joinSanitizedFields(p.getHighlights(), "；")).append("\n");
-                }
-            }
-            sb.append("\n");
-        }
-
-        sb.append("### 二、目标岗位信息与完整 JD\n");
-        sb.append("- 岗位：").append(safe(job.getJobName())).append(" | 公司：").append(safe(job.getCompanyName())).append("\n");
-        sb.append("- 薪资：").append(safe(job.getSalary())).append(" | 要求：").append(safe(job.getExperience())).append(" / ").append(safe(job.getDegree())).append("\n");
-        sb.append("- 行业/规模/地点：").append(safe(job.getIndustry())).append(" / ").append(safe(job.getCompanyScale())).append(" / ").append(safe(job.getLocation())).append("\n");
-        sb.append("- 完整 JD：\n").append(truncate(safe(job.getJobDescription()), 2800)).append("\n\n");
-
-        sb.append("### 三、Stage 1 参谋研判要点（供聚焦切入点与回避短板）\n");
-        sb.append("- AI 评分：").append(eval.getTotalScore()).append("（").append(safe(eval.getGrade())).append(" 级）\n");
-        if (signals != null) {
-            if (isNonBlank(signals.getJobArchetype())) sb.append("- 岗位真实原型：").append(signals.getJobArchetype()).append("\n");
-            if (isNonBlank(signals.getExecutiveVerdict())) sb.append("- 参谋总评：").append(signals.getExecutiveVerdict()).append("\n");
-            if (signals.getEntryAngles() != null && !signals.getEntryAngles().isEmpty()) {
-                sb.append("- 已验证 CV↔JD 核心切入点：\n");
-                for (EntryAngleDto a : signals.getEntryAngles()) {
-                    sb.append("  * JD诉求：").append(safe(a.getJdNeed()))
-                            .append(" ← 真实证据：").append(safe(a.getCvProof()))
-                            .append(" | 策略：").append(safe(a.getPitchAngle())).append("\n");
-                }
-            }
-            if (signals.getSkillGaps() != null && !signals.getSkillGaps().isEmpty()) {
-                sb.append("- 已识别技能缺口（严禁编造）：").append(String.join("、", signals.getSkillGaps())).append("\n");
-            }
-            if (signals.getGapMitigations() != null && !signals.getGapMitigations().isEmpty()) {
-                sb.append("- 短板缓解思路：").append(String.join("；", signals.getGapMitigations())).append("\n");
-            }
-        }
-        if (redFlags != null && !redFlags.isEmpty()) {
-            sb.append("- 岗位/公司注意事项（投递时保持清醒）：");
-            sb.append(redFlags.stream().limit(3).map(r -> safe(r.getTitle())).filter(s -> !s.isBlank())
-                    .collect(java.util.stream.Collectors.joining("、"))).append("\n");
-        }
-        return ResumeSanitizer.sanitizeField(sb.toString());
-    }
-
-    private static ResumeTailorPackDto parseResumeTailorResponse(
-            JSONObject root,
-            String modelUsed,
-            LocalDateTime now
-    ) {
-        String targetPositioning = ResumeSanitizer.sanitize(cleanStr(root.optString("targetPositioning", ""), 140));
-        String tailoredSummary = ResumeSanitizer.sanitize(cleanStr(root.optString("tailoredSummary", ""), 650));
-        List<String> priorityOrder = readStringArray(root.optJSONArray("priorityOrder"), 5, 180);
-
-        List<ResumeRewriteItemDto> rewrites = new ArrayList<>();
-        JSONArray rwArr = root.optJSONArray("rewriteSuggestions");
-        if (rwArr != null) {
-            for (int i = 0; i < rwArr.length() && rewrites.size() < 6; i++) {
-                JSONObject o = rwArr.optJSONObject(i);
-                if (o == null) continue;
-                String suggested = ResumeSanitizer.sanitize(cleanStr(o.optString("suggestedRewrite", ""), 420));
-                if (suggested.isBlank()) continue;
-                rewrites.add(ResumeRewriteItemDto.builder()
-                        .section(cleanStr(o.optString("section", "项目经历"), 32))
-                        .projectName(ResumeSanitizer.sanitize(cleanStr(o.optString("projectName", ""), 80)))
-                        .originalFocus(ResumeSanitizer.sanitize(cleanStr(o.optString("originalFocus", ""), 220)))
-                        .suggestedRewrite(suggested)
-                        .rationale(cleanStr(o.optString("rationale", ""), 200))
-                        .build());
-            }
-        }
-
-        List<ResumeKeywordAlignmentDto> keywords = new ArrayList<>();
-        JSONArray kwArr = root.optJSONArray("keywordAlignments");
-        Set<String> seenKw = new LinkedHashSet<>();
-        if (kwArr != null) {
-            for (int i = 0; i < kwArr.length() && keywords.size() < 14; i++) {
-                JSONObject o = kwArr.optJSONObject(i);
-                if (o == null) continue;
-                String kw = cleanStr(o.optString("keyword", ""), 48);
-                if (kw.isBlank() || !seenKw.add(kw.toLowerCase(Locale.ROOT))) continue;
-                keywords.add(ResumeKeywordAlignmentDto.builder()
-                        .keyword(kw)
-                        .status(normalizeKeywordStatus(o.optString("status", "")))
-                        .actionHint(cleanStr(o.optString("actionHint", ""), 160))
-                        .build());
-            }
-        }
-
-        List<String> trims = readStringArray(root.optJSONArray("trimSuggestions"), 5, 180);
-
-        return ResumeTailorPackDto.builder()
-                .generatedAt(now)
-                .modelUsed(modelUsed)
-                .promptVersion(RESUME_TAILOR_PROMPT_VERSION)
-                .targetPositioning(targetPositioning)
-                .tailoredSummary(tailoredSummary)
-                .priorityOrder(priorityOrder)
-                .rewriteSuggestions(rewrites)
-                .keywordAlignments(keywords)
-                .trimSuggestions(trims)
-                .build();
-    }
-
-    private static String normalizeKeywordStatus(String raw) {
-        return switch (Objects.toString(raw, "").trim().toUpperCase(Locale.ROOT)) {
-            case "MATCHED", "已命中" -> "MATCHED";
-            case "EMPHASIZE", "可强化", "建议突出" -> "EMPHASIZE";
-            case "GAP", "NOT_MATCHED", "NOT MATCHED", "UNMATCHED", "未命中", "不匹配", "缺口", "真实缺口" -> "GAP";
-            default -> null;
-        };
-    }
-
     static String buildResumeTailorMarkdown(
             BossJobDataEntity job,
             JobEvaluationEntity eval,
@@ -2763,1039 +2443,32 @@ public class AiDeepAnalysisService {
     }
 
     /**
-     * R3：将 Stage 3 微调方案与母版结构化项目块/脱敏履历无编造合并为纯净的「岗位定制版完整简历 Markdown」，
-     * 去除内部批注与重复章节，仅保留可直接投递的简历正文，支持一键导出 .md、纯净打印 PDF 与渲染图片简历。
+     * 精确识别旧版「新建空白模板」残留的默认示例项目块（兼容 v1.2.11 实际解析拆出的「公司 / 项目名称（职位」形态）。
      */
-    public static String buildTailoredResumeMarkdown(
-            BossJobDataEntity job,
-            PreferenceProfileDto profile,
-            String sanitizedResume,
-            ResumeTailorPackDto pack,
-            List<ParsedResumeProjectDto> structuredProjects
-    ) {
-        StringBuilder md = new StringBuilder();
-        String rawPositioning = isNonBlank(pack.getTargetPositioning()) ? pack.getTargetPositioning().trim() : "";
-        String jobName = job != null && isNonBlank(job.getJobName()) ? job.getJobName().trim() : "";
-        final int maxH1PositioningLen = 24;
-        String h1Title;
-        boolean positioningInMeta = false;
-        if (!rawPositioning.isEmpty() && rawPositioning.length() <= maxH1PositioningLen) {
-            h1Title = rawPositioning;
-        } else if (!jobName.isEmpty()) {
-            h1Title = jobName;
-            positioningInMeta = !rawPositioning.isEmpty() && !rawPositioning.equals(jobName);
-        } else if (!rawPositioning.isEmpty()) {
-            h1Title = "求职简历";
-            positioningInMeta = true;
-        } else {
-            h1Title = "求职简历";
-        }
-        md.append("# 个人简历 · ").append(h1Title).append("\n\n");
-
-        List<String> metaParts = new ArrayList<>();
-        if (!jobName.isEmpty()) {
-            metaParts.add("求职意向：" + jobName);
-        }
-        if (profile != null && isNonBlank(profile.getUserDegree())) {
-            metaParts.add("学历：" + profile.getUserDegree().trim());
-        }
-        if (profile != null && isNonBlank(profile.getHomeCity())) {
-            metaParts.add("意向城市：" + profile.getHomeCity().trim());
-        }
-        if (positioningInMeta) {
-            metaParts.add("核心定位：" + rawPositioning);
-        }
-        if (!metaParts.isEmpty()) {
-            md.append("> ").append(String.join(" | ", metaParts)).append("\n\n");
-        }
-
-        // 预先划分改写建议：已锚定到真实结构化项目的保留原项目归属，其余非项目类/未匹配建议按章节归位，绝不静默丢弃
-        List<ResumeRewriteItemDto> allRewrites = pack.getRewriteSuggestions() != null
-                ? pack.getRewriteSuggestions() : Collections.emptyList();
-        Set<Integer> anchoredRewriteIndexes = new LinkedHashSet<>();
-        if (structuredProjects != null && !structuredProjects.isEmpty()) {
-            for (ParsedResumeProjectDto proj : structuredProjects) {
-                if (proj == null || !isNonBlank(proj.getName())) continue;
-                anchoredRewriteIndexes.addAll(findAnchoredRewriteIndexes(proj.getName(), allRewrites));
-            }
-        }
-
-        List<ResumeRewriteItemDto> summaryRewrites = new ArrayList<>();
-        List<ResumeRewriteItemDto> skillRewrites = new ArrayList<>();
-        List<ResumeRewriteItemDto> unmatchedProjectRewrites = new ArrayList<>();
-        LinkedHashMap<String, List<ResumeRewriteItemDto>> sectionRewrites = new LinkedHashMap<>();
-        for (int i = 0; i < allRewrites.size(); i++) {
-            if (anchoredRewriteIndexes.contains(i)) continue;
-            ResumeRewriteItemDto rw = allRewrites.get(i);
-            if (rw == null || !isNonBlank(rw.getSuggestedRewrite())) continue;
-            String bucket = classifyRewriteSection(rw.getSection());
-            switch (bucket) {
-                case "SUMMARY" -> summaryRewrites.add(rw);
-                case "SKILLS" -> skillRewrites.add(rw);
-                case "PROJECT" -> unmatchedProjectRewrites.add(rw);
-                case "OTHER" -> {
-                    if (isNonBlank(rw.getProjectName())) {
-                        unmatchedProjectRewrites.add(rw);
-                    } else {
-                        String customKey = isNonBlank(rw.getSection())
-                                ? "CUSTOM:" + cleanRewriteSectionHeading(rw.getSection())
-                                : "OTHER";
-                        sectionRewrites.computeIfAbsent(customKey, k -> new ArrayList<>()).add(rw);
-                    }
-                }
-                default -> sectionRewrites.computeIfAbsent(bucket, k -> new ArrayList<>()).add(rw);
-            }
-        }
-
-        // 1. 定制版个人优势 / 总结
-        String tailoredSummary = isNonBlank(pack.getTailoredSummary())
-                ? sanitizeTailoredResumeText(pack.getTailoredSummary()) : "";
-        boolean hasSummary = !tailoredSummary.isEmpty() || !summaryRewrites.isEmpty();
-        if (hasSummary) {
-            md.append("## 个人优势\n\n");
-            if (!tailoredSummary.isEmpty()) {
-                md.append(tailoredSummary).append("\n");
-            }
-            for (ResumeRewriteItemDto rw : summaryRewrites) {
-                String text = resolveDeliverableRewriteText(rw);
-                if (!text.isEmpty() && !isTextAlreadyCovered(text, tailoredSummary)) {
-                    md.append("- ").append(text).append("\n");
-                }
-            }
-            md.append("\n");
-        }
-
-        // 2. 核心技能（仅基于真实技能，按 JD 命中/建议突出词优先前置排序，绝不添加 GAP 缺口词）
-        List<String> orderedSkills = buildPrioritizedRealSkills(profile, pack);
-        boolean hasSkills = !orderedSkills.isEmpty() || !skillRewrites.isEmpty();
-        if (hasSkills) {
-            md.append("## 核心技能\n\n");
-            if (!orderedSkills.isEmpty()) {
-                md.append(String.join(" · ", orderedSkills)).append("\n");
-            }
-            for (ResumeRewriteItemDto rw : skillRewrites) {
-                String text = resolveDeliverableRewriteText(rw);
-                if (!text.isEmpty()) {
-                    md.append("- ").append(text).append("\n");
-                }
-            }
-            md.append("\n");
-        }
-
-        // 3. 锚定项目块合并改写（优先前置已命中本岗改写建议的真实项目；未匹配到结构化项目的项目类改写也干净纳入）
-        List<ParsedResumeProjectDto> orderedProjects = new ArrayList<>();
-        if (structuredProjects != null && !structuredProjects.isEmpty()) {
-            List<ParsedResumeProjectDto> remainingProjects = new ArrayList<>();
-            for (ParsedResumeProjectDto proj : structuredProjects) {
-                if (proj == null || !isNonBlank(proj.getName())) continue;
-                boolean hasAnchoredRewrite = !findAnchoredRewriteIndexes(proj.getName(), allRewrites).isEmpty();
-                if (hasAnchoredRewrite) {
-                    orderedProjects.add(proj);
-                } else {
-                    remainingProjects.add(proj);
-                }
-            }
-            orderedProjects.addAll(remainingProjects);
-        }
-
-        boolean hasProjects = !orderedProjects.isEmpty() || !unmatchedProjectRewrites.isEmpty();
-        if (hasProjects) {
-            md.append("## 核心项目经历\n\n");
-            for (ParsedResumeProjectDto proj : orderedProjects) {
-                md.append("### ").append(proj.getName().trim());
-                if (isNonBlank(proj.getRole())) md.append("（").append(proj.getRole().trim()).append("）");
-                if (isNonBlank(proj.getPeriod())) md.append(" · ").append(proj.getPeriod().trim());
-                md.append("\n");
-                if (proj.getTechStack() != null && !proj.getTechStack().isEmpty()) {
-                    md.append("- **涉及技能/工具**：").append(String.join("、", proj.getTechStack())).append("\n");
-                }
-                List<Integer> matchedIdxs = findAnchoredRewriteIndexes(proj.getName(), allRewrites);
-                List<ResumeRewriteItemDto> matchedRewrites = new ArrayList<>();
-                for (Integer rwIdx : matchedIdxs) {
-                    ResumeRewriteItemDto rw = allRewrites.get(rwIdx);
-                    if (rw != null && isNonBlank(rw.getSuggestedRewrite())) {
-                        String cleanRewrite = resolveDeliverableRewriteText(rw);
-                        if (!cleanRewrite.isEmpty()) {
-                            matchedRewrites.add(rw);
-                            md.append("- ").append(cleanRewrite).append("\n");
-                        }
-                    }
-                }
-                if (proj.getHighlights() != null && !proj.getHighlights().isEmpty()) {
-                    for (String h : proj.getHighlights()) {
-                        if (isNonBlank(h) && !isHighlightCoveredByRewrites(h, matchedRewrites)) {
-                            md.append("- ").append(h.trim()).append("\n");
-                        }
-                    }
-                }
-                md.append("\n");
-            }
-            if (!unmatchedProjectRewrites.isEmpty()) {
-                appendGroupedRewrites(md, unmatchedProjectRewrites);
-            }
-        }
-
-        // 4. 从母版提取未重复的客观事实章节（工作经历、实习经历、教育背景、荣誉证书等），并将非项目类改写无损合并到对应章节
-        appendPreservedMotherSections(md, sanitizedResume, hasSummary, hasSkills, hasProjects, sectionRewrites);
-
-        return md.toString().trim();
-    }
-
-    private static boolean isTextAlreadyCovered(String candidate, String existing) {
-        if (!isNonBlank(candidate) || !isNonBlank(existing)) return false;
-        String normC = normalizeCompactText(candidate);
-        String normE = normalizeCompactText(existing);
-        return !normC.isEmpty() && normE.contains(normC);
-    }
-
-    private static void appendGroupedRewrites(StringBuilder md, List<ResumeRewriteItemDto> rewrites) {
-        LinkedHashMap<String, List<ResumeRewriteItemDto>> namedGroups = new LinkedHashMap<>();
-        List<ResumeRewriteItemDto> unnamed = new ArrayList<>();
-        for (ResumeRewriteItemDto rw : rewrites) {
-            if (rw == null || !isNonBlank(rw.getSuggestedRewrite())) continue;
-            if (isNonBlank(rw.getProjectName())) {
-                namedGroups.computeIfAbsent(rw.getProjectName().trim(), k -> new ArrayList<>()).add(rw);
-            } else {
-                unnamed.add(rw);
-            }
-        }
-        for (Map.Entry<String, List<ResumeRewriteItemDto>> entry : namedGroups.entrySet()) {
-            md.append("### ").append(entry.getKey()).append("\n");
-            for (ResumeRewriteItemDto rw : entry.getValue()) {
-                String cleanRewrite = resolveDeliverableRewriteText(rw);
-                if (!cleanRewrite.isEmpty()) {
-                    md.append("- ").append(cleanRewrite).append("\n");
-                }
-            }
-            md.append("\n");
-        }
-        if (!unnamed.isEmpty()) {
-            for (ResumeRewriteItemDto rw : unnamed) {
-                String cleanRewrite = resolveDeliverableRewriteText(rw);
-                if (!cleanRewrite.isEmpty()) {
-                    md.append("- ").append(cleanRewrite).append("\n");
-                }
-            }
-            md.append("\n");
-        }
-    }
-
-    private static final String RESUME_COACHING_VERBS =
-            "在|按|保留|改为|改写|显式|突出|强化|优化|调整|补充|补一句|补齐|增加|增添|加入|删除|删去|去掉|弱化|合并|前置|直接|将|把|先写明|写明|用|开篇|优先|聚焦|明确|量化|细化|拆分|精简|强调|说明|体现|描述|重写|完善|新增|整合|提炼";
-    private static final Pattern RESUME_ADVICE_LEAD_PATTERN = Pattern.compile(
-            "^(?:建议(?:" + RESUME_COACHING_VERBS + ")|可考虑|可以改为|推荐改为|请将|此处建议|改写建议|修改建议|优化建议)"
-    );
-    private static final Pattern RESUME_ADVICE_BOILERPLATE_LINE_PATTERN = Pattern.compile(
-            "^(?:[-•·*]\\s+)?(?:建议(?:" + RESUME_COACHING_VERBS + ")|可考虑|可以改为|推荐改为|请将|此处建议|改写建议|修改建议|优化建议)"
-    );
-    private static final Pattern PLACEHOLDER_TOKEN_PATTERN = Pattern.compile("\\uE000PH(\\d+)\\uE001");
-    private static final Pattern PLACEHOLDER_ONLY_PATTERN = Pattern.compile("^(?:\\s|\\uE000PH\\d+\\uE001|[，,；;。、\\-—:：])+$");
-    private static final Pattern RESUME_EDITOR_META_PHRASE_PATTERN = Pattern.compile(
-            "对齐\\s*JD|匹配\\s*JD|呼应\\s*JD|贴合\\s*JD|按真实(?:掌握程度|情况)?如实写|勿夸大|切勿夸大|切忌夸大|避免与[“\"][^”\"]{1,16}[”\"]主线并列"
-    );
-    private static final Pattern QUOTED_CN_SEGMENT_PATTERN = Pattern.compile("“([^”]+)”");
-    private static final Pattern QUOTED_EN_SEGMENT_PATTERN = Pattern.compile("\"([^\"]+)\"");
-    private static final Pattern NON_CONTENT_QUOTE_CONTEXT_PATTERN = Pattern.compile(
-            "(?:对齐\\s*JD|匹配\\s*JD|呼应\\s*JD|贴合\\s*JD|关键词|避免与|不要与|而非|而不是|替代|替换|删去|去掉)\\s*$"
-    );
-    private static final Pattern TRAILING_EDITOR_NOTE_PATTERN = Pattern.compile(
-            "(?:(?:——|--)[\\s]*(?:按真实|请按真实|如实填写|勿夸大|切勿夸大|切忌夸大|注意不要编造).*$|"
-                    + "[（(][\\s]*(?:按真实|请按真实|如实填写|勿夸大|切勿夸大|切忌夸大|注意不要编造|对齐\\s*JD)[^）)\\n]*[）)][。.]?$|"
-                    + "[，,；;][\\s]*(?:按真实(?:掌握程度|情况)?如实写|请按真实|如实填写|勿夸大|切勿夸大|切忌夸大|注意不要编造|对齐\\s*JD[^。；;\\n]*)[。.]?$)"
-    );
-
-    /**
-     * 检测自动生成的定制简历 Markdown 是否仍残留未净化的 AI 指导口吻/元批注（如「- 建议…」「对齐JD」「勿夸大」），
-     * 用于 0-Token 触发历史缓存的自动升级与回写；刻意避开「建议团队…」等真实业务履历句式，防止误判。
-     */
-    public static boolean containsAiAdviceBoilerplate(String markdown) {
-        if (!isNonBlank(markdown)) return false;
-        String[] lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split("\n");
-        for (String rawLine : lines) {
-            String trimmed = rawLine != null ? rawLine.trim() : "";
-            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(">")) continue;
-            if (RESUME_ADVICE_BOILERPLATE_LINE_PATTERN.matcher(trimmed).find()
-                    || RESUME_EDITOR_META_PHRASE_PATTERN.matcher(trimmed).find()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 针对无法按母版重合成的旧定制稿（如显式指定其他母版、母版已删或已变更），原地按行净化残余 AI 指导语并保留真实履历与零编造占位符。
-     */
-    public static String sanitizeTailoredResumeMarkdownInPlace(String markdown) {
-        return sanitizeTailoredResumeMarkdownInPlace(markdown, null);
-    }
-
-    public static String sanitizeTailoredResumeMarkdownInPlace(
-            String markdown,
-            List<ResumeRewriteItemDto> rewrites
-    ) {
-        if (!isNonBlank(markdown)) return "";
-        String[] lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
-        List<String> outLines = new ArrayList<>(lines.length);
-        for (String line : lines) {
-            String trimmed = line != null ? line.trim() : "";
-            if (!trimmed.isEmpty() && !trimmed.startsWith("#") && !trimmed.startsWith(">")
-                    && (RESUME_ADVICE_BOILERPLATE_LINE_PATTERN.matcher(trimmed).find()
-                    || RESUME_EDITOR_META_PHRASE_PATTERN.matcher(trimmed).find())) {
-                boolean isBullet = trimmed.matches("^[-•·*]\\s+.*");
-                String strippedLine = stripBulletPrefix(trimmed);
-                String cleaned = sanitizeTailoredResumeText(trimmed);
-                if (cleaned.isEmpty() || isRestoredPlaceholderOnly(cleaned)) {
-                    String originalFallback = findOriginalFocusFallback(strippedLine, rewrites);
-                    if (!originalFallback.isEmpty()) {
-                        cleaned = (!cleaned.isEmpty() && !originalFallback.contains(cleaned))
-                                ? (originalFallback + " " + cleaned)
-                                : originalFallback;
-                    }
-                }
-                if (cleaned.isEmpty()) {
-                    continue;
-                }
-                outLines.add((isBullet ? "- " : "") + cleaned);
-            } else {
-                outLines.add(line != null ? line : "");
-            }
-        }
-        return String.join("\n", outLines).trim();
-    }
-
-    private static String findOriginalFocusFallback(String strippedAdviceLine, List<ResumeRewriteItemDto> rewrites) {
-        if (!isNonBlank(strippedAdviceLine) || rewrites == null || rewrites.isEmpty()) return "";
-        String normLine = normalizeCompactText(strippedAdviceLine);
-        for (ResumeRewriteItemDto rw : rewrites) {
-            if (rw == null || !isNonBlank(rw.getSuggestedRewrite()) || !isNonBlank(rw.getOriginalFocus())) continue;
-            String normSuggested = normalizeCompactText(stripBulletPrefix(rw.getSuggestedRewrite().trim()));
-            if (!normSuggested.isEmpty() && (normSuggested.equals(normLine)
-                    || normSuggested.contains(normLine) || normLine.contains(normSuggested))) {
-                String fallback = sanitizeTailoredResumeText(rw.getOriginalFocus());
-                if (!fallback.isEmpty() && !isRestoredPlaceholderOnly(fallback)) {
-                    return fallback;
-                }
-            }
-        }
-        return "";
-    }
-
-    static String resolveDeliverableRewriteText(ResumeRewriteItemDto rw) {
-        if (rw == null || !isNonBlank(rw.getSuggestedRewrite())) return "";
-        String cleaned = sanitizeTailoredResumeText(rw.getSuggestedRewrite());
-        boolean placeholderOnly = !cleaned.isEmpty() && isRestoredPlaceholderOnly(cleaned);
-        if (!cleaned.isEmpty() && !placeholderOnly) {
-            return cleaned;
-        }
-        // 纯编辑建议无法提取成品正文时，安全回退原始履历要点（originalFocus），并保留原占位符
-        String fallback = isNonBlank(rw.getOriginalFocus()) ? sanitizeTailoredResumeText(rw.getOriginalFocus()) : "";
-        if (!fallback.isEmpty() && !isRestoredPlaceholderOnly(fallback)) {
-            if (placeholderOnly && !fallback.contains(cleaned)) {
-                return fallback + " " + cleaned;
-            }
-            return fallback;
-        }
-        return placeholderOnly ? cleaned : "";
-    }
-
-    private static boolean isRestoredPlaceholderOnly(String text) {
-        if (!isNonBlank(text)) return false;
-        List<String> placeholders = new ArrayList<>();
-        String masked = maskProtectedPlaceholders(text.trim(), placeholders);
-        return !placeholders.isEmpty() && PLACEHOLDER_ONLY_PATTERN.matcher(masked).matches();
-    }
-
-    private void persistUpgradedResumeTailorIfUnchanged(JobEvaluationEntity eval, ResumeTailorPackDto upgradedPack) {
-        if (evaluationMapper == null || eval == null || eval.getId() == null || upgradedPack == null) {
-            return;
-        }
-        String prevJson = eval.getResumeTailorJson();
-        if (!isNonBlank(prevJson)) {
-            return;
-        }
-        String nextJson = writeJson(upgradedPack);
-        if (!isNonBlank(nextJson) || nextJson.equals(prevJson)) {
-            return;
-        }
-        try {
-            int affected = ScoringWriteLock.executeInWriteTransaction(
-                    transactionManager,
-                    () -> evaluationMapper.update(null, new UpdateWrapper<JobEvaluationEntity>()
-                            .setSql("id = id").apply("1 = 0")),
-                    () -> evaluationMapper.update(null, new UpdateWrapper<JobEvaluationEntity>()
-                            .eq("id", eval.getId())
-                            .eq("resume_tailor_json", prevJson)
-                            .set("resume_tailor_json", nextJson))
-            );
-            if (affected > 0) {
-                eval.setResumeTailorJson(nextJson);
-            }
-        } catch (Exception e) {
-            log.debug("回写已净化的历史简历微调缓存失败（忽略，不影响本次展示）: {}", e.getMessage());
-        }
-    }
-
-    /**
-     * 净化定制简历导出正文中的单条改写文本：
-     * - 先锁定并保护完整「[待补充真实数据，如：...]」防编造占位符区间（支持嵌套括号），绝不截断占位符内部冒号；
-     * - 兼容历史已缓存或偶发带「建议…：“成品正文”」/「建议按JD顺序重排：…」/多行指导口吻的条目，提取可直接投递的纯正文；
-     * - 无法提取成品正文的纯编辑建议返回空串（仅含占位符时完整保留占位符），由上层安全回退原始履历；
-     * - 严格放行「建议团队…」等真实业务履历句式，不按“建议”一刀切误删。
-     */
-    public static String sanitizeTailoredResumeText(String raw) {
-        if (!isNonBlank(raw)) return "";
-        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n').trim();
-        List<String> placeholders = new ArrayList<>();
-        String masked = maskProtectedPlaceholders(normalized, placeholders);
-
-        String result;
-        if (masked.indexOf('\n') >= 0) {
-            result = sanitizeMultilineMaskedText(masked);
-        } else {
-            result = sanitizeSingleLineMaskedText(masked, 0);
-        }
-        return restoreProtectedPlaceholders(result, placeholders);
-    }
-
-    private static String sanitizeMultilineMaskedText(String masked) {
-        String[] rawLines = masked.split("\n");
-        List<String> nonEmpty = new ArrayList<>();
-        for (String line : rawLines) {
-            String t = line != null ? line.trim() : "";
-            if (!t.isEmpty()) nonEmpty.add(t);
-        }
-        if (nonEmpty.isEmpty()) return "";
-        if (nonEmpty.size() == 1) {
-            return sanitizeSingleLineMaskedText(nonEmpty.get(0), 0);
-        }
-        // 多行块先尝试整块引号提取（兼容跨行双引号成品正文）
-        String firstStripped = stripBulletPrefix(nonEmpty.get(0));
-        if (RESUME_ADVICE_LEAD_PATTERN.matcher(firstStripped).find()) {
-            String wholeQuoted = extractQuotedResumeSegments(masked, QUOTED_CN_SEGMENT_PATTERN);
-            if (wholeQuoted.isEmpty()) {
-                wholeQuoted = extractQuotedResumeSegments(masked, QUOTED_EN_SEGMENT_PATTERN);
-            }
-            if (!wholeQuoted.isEmpty()) {
-                return cleanTrailingEditorNotes(wholeQuoted);
-            }
-        }
-        List<String> kept = new ArrayList<>();
-        for (String line : nonEmpty) {
-            String cleaned = sanitizeSingleLineMaskedText(line, 0);
-            if (!cleaned.isEmpty()) {
-                kept.add(cleaned);
-            }
-        }
-        return joinDeliverableSegments(kept);
-    }
-
-    private static String sanitizeSingleLineMaskedText(String maskedLine, int depth) {
-        if (!isNonBlank(maskedLine) || depth > 2) return "";
-        String trimmed = stripBulletPrefix(maskedLine.trim());
-        if (trimmed.isEmpty()) return "";
-        if (!RESUME_ADVICE_LEAD_PATTERN.matcher(trimmed).find()) {
-            return cleanTrailingEditorNotes(trimmed);
-        }
-        // 1. 优先提取被中文双引号（或英文双引号）包裹的改写成品片段，过滤「对齐JD“关键词”」「避免与“某词”并列」类短标签
-        String extractedQuoted = extractQuotedResumeSegments(trimmed, QUOTED_CN_SEGMENT_PATTERN);
-        if (extractedQuoted.isEmpty()) {
-            extractedQuoted = extractQuotedResumeSegments(trimmed, QUOTED_EN_SEGMENT_PATTERN);
-        }
-        if (!extractedQuoted.isEmpty()) {
-            return cleanTrailingEditorNotes(extractedQuoted);
-        }
-        // 2. 无引号包裹时，仅在括号/占位符外部查找简短指导语后的冒号分隔符（如「建议按JD顺序重排为六组：【Linux与Shell】...」）
-        int colonIdx = indexOfFirstColonOutsideBrackets(trimmed);
-        if (colonIdx > 0 && colonIdx <= 48) {
-            String afterColon = stripBulletPrefix(trimmed.substring(colonIdx + 1).trim());
-            boolean hasPlaceholder = PLACEHOLDER_TOKEN_PATTERN.matcher(afterColon).find();
-            if (!afterColon.isEmpty() && (afterColon.length() >= 8 || hasPlaceholder)) {
-                if (RESUME_ADVICE_LEAD_PATTERN.matcher(afterColon).find()) {
-                    return sanitizeSingleLineMaskedText(afterColon, depth + 1);
-                }
-                return cleanTrailingEditorNotes(afterColon);
-            }
-        }
-        // 3. 既无引号成品也无括号外冒号正文：属于纯编辑指导语（如「建议补充监控项目的实际效果」）；
-        // 若内嵌防编造占位符（如「建议补充[待补充真实数据，如：...]」），仅提取完整占位符，其余纯批注清空交由上层回退原始履历
-        return extractProtectedPlaceholderTokens(trimmed);
-    }
-
-    /** 锁定完整 `[待补充...]` 防编造占位符区间（支持内部嵌套方括号），避免内部冒号/引号/短语被净化误截断。 */
-    private static String maskProtectedPlaceholders(String text, List<String> sink) {
-        if (text == null || !text.contains("[待补充")) return text == null ? "" : text;
-        StringBuilder out = new StringBuilder(text.length());
-        int i = 0;
-        int len = text.length();
-        while (i < len) {
-            if (text.startsWith("[待补充", i)) {
-                int depth = 0;
-                int j = i;
-                while (j < len) {
-                    char ch = text.charAt(j);
-                    if (ch == '\n') break;
-                    if (ch == '[') depth++;
-                    else if (ch == ']') {
-                        depth--;
-                        if (depth == 0) {
-                            j++;
-                            break;
-                        }
-                    }
-                    j++;
-                }
-                if (depth == 0 && j > i) {
-                    int idx = sink.size();
-                    sink.add(text.substring(i, j));
-                    out.append('\uE000').append("PH").append(idx).append('\uE001');
-                    i = j;
-                    continue;
-                }
-            }
-            out.append(text.charAt(i));
-            i++;
-        }
-        return out.toString();
-    }
-
-    private static String restoreProtectedPlaceholders(String text, List<String> placeholders) {
-        if (text == null || text.isEmpty() || placeholders == null || placeholders.isEmpty()) {
-            return text == null ? "" : text;
-        }
-        Matcher m = PLACEHOLDER_TOKEN_PATTERN.matcher(text);
-        StringBuilder sb = new StringBuilder(text.length() + 32);
-        while (m.find()) {
-            int idx = Integer.parseInt(m.group(1));
-            String replacement = (idx >= 0 && idx < placeholders.size()) ? placeholders.get(idx) : "";
-            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
-        }
-        m.appendTail(sb);
-        return sb.toString();
-    }
-
-    private static String extractProtectedPlaceholderTokens(String maskedText) {
-        Matcher m = PLACEHOLDER_TOKEN_PATTERN.matcher(maskedText);
-        List<String> tokens = new ArrayList<>();
-        while (m.find()) {
-            tokens.add(m.group(0));
-        }
-        return tokens.isEmpty() ? "" : String.join(" ", tokens);
-    }
-
-    private static String joinDeliverableSegments(List<String> kept) {
-        if (kept == null || kept.isEmpty()) return "";
-        StringBuilder joined = new StringBuilder();
-        for (String seg : kept) {
-            if (!isNonBlank(seg)) continue;
-            if (!joined.isEmpty()) {
-                char prevLast = joined.charAt(joined.length() - 1);
-                if (prevLast != '；' && prevLast != '。' && prevLast != ';') {
-                    joined.append("；");
-                }
-            }
-            joined.append(seg.trim());
-        }
-        return joined.toString().trim();
-    }
-
-    private static String extractQuotedResumeSegments(String text, Pattern quotePattern) {
-        Matcher m = quotePattern.matcher(text);
-        List<String> kept = new ArrayList<>();
-        while (m.find()) {
-            String inner = stripBulletPrefix(m.group(1).trim());
-            if (inner.length() < 6 && !PLACEHOLDER_TOKEN_PATTERN.matcher(inner).find()) continue;
-            int start = m.start();
-            String before = text.substring(Math.max(0, start - 16), start).trim();
-            if (NON_CONTENT_QUOTE_CONTEXT_PATTERN.matcher(before).find()) {
-                continue;
-            }
-            // 将内部多个 "- " 子项压缩为清晰的中文分号连接，避免破坏外层 Markdown 列表结构
-            inner = inner.replaceAll("[；;]\\s*[-•·]\\s+", "；")
-                    .replaceAll("\\s*\\r?\\n\\s*[-•·]\\s+", "；")
-                    .trim();
-            if (!inner.isEmpty()) {
-                kept.add(inner);
-            }
-        }
-        return joinDeliverableSegments(kept);
-    }
-
-    private static String stripBulletPrefix(String text) {
-        return text == null ? "" : text.replaceFirst("^(?:[-•·*]+\\s+)+", "").trim();
-    }
-
-    /** 仅查找括号（[] / 【】 / () / （））外部的首个冒号，绝不误切分占位符或括号说明内部的冒号。 */
-    private static int indexOfFirstColonOutsideBrackets(String text) {
-        if (text == null || text.isEmpty()) return -1;
-        int bracketDepth = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            if (ch == '[' || ch == '【' || ch == '(' || ch == '（') {
-                bracketDepth++;
-            } else if (ch == ']' || ch == '】' || ch == ')' || ch == '）') {
-                if (bracketDepth > 0) bracketDepth--;
-            } else if (bracketDepth == 0 && (ch == '：' || ch == ':')) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String cleanTrailingEditorNotes(String text) {
-        if (text == null || text.isBlank()) return "";
-        String current = text.trim();
-        for (int i = 0; i < 3; i++) {
-            String next = TRAILING_EDITOR_NOTE_PATTERN.matcher(current).replaceFirst("").trim();
-            if (next.isEmpty() || next.equals(current)) {
-                break;
-            }
-            current = next;
-        }
-        return current;
-    }
-
-    private static String classifyRewriteSection(String section) {
-        if (!isNonBlank(section)) return "OTHER";
-        String norm = section.replaceAll("[\\s·•・()（）【】\\[\\]：:_-]+", "").toLowerCase(Locale.ROOT);
-        if (norm.contains("个人优势") || norm.contains("个人总结") || norm.contains("自我评价")
-                || norm.contains("核心优势") || norm.contains("个人简介") || norm.contains("职业概述")
-                || norm.contains("求职总结") || norm.equals("优势") || norm.equals("简介")) {
-            return "SUMMARY";
-        }
-        if (norm.contains("核心技能") || norm.contains("专业技能") || norm.contains("技能特长")
-                || norm.contains("技能清单") || norm.contains("技术栈") || norm.contains("擅长技能")
-                || norm.equals("技能") || norm.equals("专业能力")) {
-            return "SKILLS";
-        }
-        if (norm.contains("项目经历") || norm.contains("项目经验") || norm.contains("核心项目")
-                || norm.contains("代表项目") || norm.contains("主要项目") || norm.equals("项目")) {
-            return "PROJECT";
-        }
-        if (norm.contains("工作经历") || norm.contains("工作履历") || norm.contains("职业经历")
-                || norm.contains("任职经历") || norm.contains("实习经历") || norm.contains("工作与实习")
-                || norm.equals("工作") || norm.equals("实习") || norm.equals("履历")) {
-            return "WORK";
-        }
-        if (norm.contains("教育背景") || norm.contains("教育经历") || norm.contains("学历背景")
-                || norm.contains("校园经历") || norm.contains("在校经历") || norm.equals("教育")) {
-            return "EDUCATION";
-        }
-        if (norm.contains("荣誉") || norm.contains("获奖") || norm.contains("证书")) {
-            return "AWARDS";
-        }
-        return "OTHER";
-    }
-
-    private static String cleanRewriteSectionHeading(String rawSection) {
-        String cleaned = rawSection.replaceAll("^[#\\s【\\[]+|[】\\]:：\\s]+$", "").trim();
-        return cleaned.isEmpty() ? "核心履历亮点" : cleaned;
-    }
-
-    private static String headingForRewriteBucket(String bucketKey) {
-        if (bucketKey == null) return "核心履历亮点";
-        if (bucketKey.startsWith("CUSTOM:")) {
-            return cleanRewriteSectionHeading(bucketKey.substring("CUSTOM:".length()));
-        }
-        return switch (bucketKey) {
-            case "WORK" -> "工作经历";
-            case "EDUCATION" -> "教育背景";
-            case "AWARDS" -> "荣誉证书";
-            default -> "核心履历亮点";
-        };
-    }
-
-    private static boolean isHighlightCoveredByRewrites(String highlight, List<ResumeRewriteItemDto> matchedRewrites) {
-        if (!isNonBlank(highlight) || matchedRewrites == null || matchedRewrites.isEmpty()) return false;
-        String normH = normalizeCompactText(highlight);
-        if (normH.length() < 4) return false;
-        for (ResumeRewriteItemDto rw : matchedRewrites) {
-            if (rw == null) continue;
-            for (String candidate : new String[]{ rw.getOriginalFocus(), sanitizeTailoredResumeText(rw.getSuggestedRewrite()) }) {
-                String normC = normalizeCompactText(candidate);
-                if (normC.length() < 4) continue;
-                if (normC.contains(normH) || normH.contains(normC)) {
-                    return true;
-                }
-                int shared = longestCommonSubstringLen(normH, normC);
-                int baseLen = Math.min(normH.length(), normC.length());
-                if (shared >= 6 && shared * 2 >= baseLen) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static String normalizeCompactText(String raw) {
-        if (raw == null) return "";
-        return raw.toLowerCase(Locale.ROOT)
-                .replaceAll("[\\s\\p{Punct}，。、；：！？（）【】《》“”‘’·•—-]+", "");
-    }
-
-    private static int longestCommonSubstringLen(String a, String b) {
-        if (a.isEmpty() || b.isEmpty()) return 0;
-        int n = Math.min(a.length(), 160);
-        int m = Math.min(b.length(), 160);
-        int[] prev = new int[m + 1];
-        int best = 0;
-        for (int i = 1; i <= n; i++) {
-            int[] curr = new int[m + 1];
-            char ca = a.charAt(i - 1);
-            for (int j = 1; j <= m; j++) {
-                if (ca == b.charAt(j - 1)) {
-                    curr[j] = prev[j - 1] + 1;
-                    if (curr[j] > best) best = curr[j];
-                }
-            }
-            prev = curr;
-        }
-        return best;
-    }
-
-    private static final java.util.regex.Pattern PLAIN_RESUME_HEADING = java.util.regex.Pattern.compile(
-            "^[【\\[]?(个人简历|基本信息|个人资料|个人信息|求职意向|联系方式|联系信息|个人优势|个人总结|自我评价|核心优势|个人简介|职业概述|"
-                    + "核心技能|专业技能|技能特长|技能清单|技术栈|擅长技能|"
-                    + "项目经历|项目经验|核心项目|核心项目经历|代表项目|主要项目|"
-                    + "工作经历|工作履历|职业经历|任职经历|实习经历|工作与实习经历|"
-                    + "教育背景|教育经历|学历背景|校园经历|在校经历|"
-                    + "荣誉奖项|获奖情况|荣誉证书|资格证书|专业证书|证书|语言能力|作品集|出版物|社会实践|培训经历|其他信息)[】\\]]?[:：]?$"
-    );
-
-    private static final java.util.regex.Pattern CONTACT_OR_META_SEGMENT = java.util.regex.Pattern.compile(
-            "^(?:\\[已脱敏[^\\]]+]|(?:姓名|电话|手机|手机号|联系电话|联系方式|邮箱|电子邮箱|email|e-mail|微信|微信号|wechat|qq|性别|年龄|出生年月|现居|居住地|所在地|城市|意向城市|求职意向|期望职位|期望薪资|政治面貌|籍贯|到岗时间)\\s*[:：].*)$",
-            java.util.regex.Pattern.CASE_INSENSITIVE
-    );
-
-    private static void appendPreservedMotherSections(
-            StringBuilder out,
-            String sanitizedResume,
-            boolean hasSummary,
-            boolean hasSkills,
-            boolean hasProjects,
-            LinkedHashMap<String, List<ResumeRewriteItemDto>> sectionRewrites
-    ) {
-        Set<String> consumedBuckets = new LinkedHashSet<>();
-        if (isNonBlank(sanitizedResume)) {
-            String[] rawLines = sanitizedResume.replace("\r\n", "\n").replace('\r', '\n').split("\n");
-            record MotherSection(String title, boolean isH1, List<String> lines) {}
-            List<MotherSection> sections = new ArrayList<>();
-            String currentTitle = null;
-            boolean currentIsH1 = false;
-            List<String> currentLines = new ArrayList<>();
-            boolean sawH2OrPlainHeading = false;
-
-            for (String rawLine : rawLines) {
-                String trimmed = rawLine.trim();
-                if (trimmed.matches("^---+$")) {
-                    continue;
-                }
-                boolean isH1Line = trimmed.startsWith("# ") && !trimmed.startsWith("##");
-                String detectedHeading = detectMotherSectionHeading(trimmed);
-                if (detectedHeading != null) {
-                    if (!isH1Line) {
-                        sawH2OrPlainHeading = true;
-                    }
-                    if (currentTitle != null || !currentLines.isEmpty()) {
-                        sections.add(new MotherSection(currentTitle, currentIsH1, currentLines));
-                    }
-                    currentTitle = detectedHeading;
-                    currentIsH1 = isH1Line;
-                    currentLines = new ArrayList<>();
-                    continue;
-                }
-                currentLines.add(rawLine);
-            }
-            if (currentTitle != null || !currentLines.isEmpty()) {
-                sections.add(new MotherSection(currentTitle, currentIsH1, currentLines));
-            }
-
-            if (!sawH2OrPlainHeading) {
-                List<String> cleanedPlain = new ArrayList<>();
-                for (String rawLine : rawLines) {
-                    String t = rawLine.trim();
-                    if (t.isEmpty() || t.matches("^---+$")) continue;
-                    if (t.startsWith("# ") && !t.startsWith("##")) continue;
-                    if (t.contains("[投递前请补回") || isContactOrMetaLine(t)) continue;
-                    cleanedPlain.add(t);
-                }
-                if (!cleanedPlain.isEmpty()) {
-                    out.append("## 履历与教育背景\n\n");
-                    for (String line : cleanedPlain) {
-                        out.append(line).append("\n");
-                    }
-                    out.append("\n");
-                }
-            } else {
-                for (MotherSection sec : sections) {
-                    List<String> body = trimBlankEdges(sec.lines());
-                    if (body.isEmpty()) continue;
-                    if (shouldSkipMotherSection(sec.title(), sec.isH1(), body, hasSummary, hasSkills, hasProjects)) {
-                        continue;
-                    }
-                    List<String> filteredBody = new ArrayList<>();
-                    for (String line : body) {
-                        String t = line.trim();
-                        if (t.contains("[投递前请补回") || isContactOrMetaLine(t)) continue;
-                        filteredBody.add(line);
-                    }
-                    if (filteredBody.isEmpty()) continue;
-
-                    String bucketKey = resolveMatchingRewriteBucket(sec.title(), sectionRewrites, consumedBuckets);
-                    List<ResumeRewriteItemDto> matchedRewrites = bucketKey != null
-                            ? sectionRewrites.get(bucketKey)
-                            : Collections.emptyList();
-                    if (bucketKey != null) {
-                        consumedBuckets.add(bucketKey);
-                    }
-
-                    if (isNonBlank(sec.title())) {
-                        out.append("## ").append(sec.title().trim()).append("\n\n");
-                    }
-                    if (matchedRewrites.isEmpty()) {
-                        for (String line : filteredBody) {
-                            out.append(line.stripTrailing()).append("\n");
-                        }
-                        out.append("\n");
-                    } else {
-                        appendSectionBodyWithRewrites(out, filteredBody, matchedRewrites);
-                    }
-                }
-            }
-        }
-
-        // 将未能合入已有母版章节的非项目类改写，以干净的正式简历板块输出，绝不静默丢弃
-        if (sectionRewrites != null && !sectionRewrites.isEmpty()) {
-            for (Map.Entry<String, List<ResumeRewriteItemDto>> entry : sectionRewrites.entrySet()) {
-                if (consumedBuckets.contains(entry.getKey())) continue;
-                List<ResumeRewriteItemDto> items = entry.getValue();
-                if (items == null || items.isEmpty()) continue;
-                out.append("## ").append(headingForRewriteBucket(entry.getKey())).append("\n\n");
-                appendGroupedRewrites(out, items);
-            }
-        }
-    }
-
-    private static String resolveMatchingRewriteBucket(
-            String sectionTitle,
-            LinkedHashMap<String, List<ResumeRewriteItemDto>> sectionRewrites,
-            Set<String> consumedBuckets
-    ) {
-        if (!isNonBlank(sectionTitle) || sectionRewrites == null || sectionRewrites.isEmpty()) {
-            return null;
-        }
-        String canonical = classifyRewriteSection(sectionTitle);
-        if (!"OTHER".equals(canonical) && sectionRewrites.containsKey(canonical) && !consumedBuckets.contains(canonical)) {
-            return canonical;
-        }
-        String customKey = "CUSTOM:" + cleanRewriteSectionHeading(sectionTitle);
-        if (sectionRewrites.containsKey(customKey) && !consumedBuckets.contains(customKey)) {
-            return customKey;
-        }
-        return null;
-    }
-
-    private static void appendSectionBodyWithRewrites(
-            StringBuilder out,
-            List<String> body,
-            List<ResumeRewriteItemDto> rewrites
-    ) {
-        Set<Integer> emitted = new LinkedHashSet<>();
-        String bodyJoinedLower = String.join("\n", body).toLowerCase(Locale.ROOT);
-        for (String line : body) {
-            String trimmed = line.trim();
-            int hitIdx = -1;
-            for (int i = 0; i < rewrites.size(); i++) {
-                if (emitted.contains(i)) continue;
-                if (isHighlightCoveredByRewrites(trimmed, List.of(rewrites.get(i)))) {
-                    hitIdx = i;
-                    break;
-                }
-            }
-            if (hitIdx >= 0) {
-                emitted.add(hitIdx);
-                String cleanRewrite = sanitizeTailoredResumeText(rewrites.get(hitIdx).getSuggestedRewrite());
-                if (!cleanRewrite.isEmpty()) {
-                    out.append("- ").append(cleanRewrite).append("\n");
-                }
-            } else {
-                out.append(line.stripTrailing()).append("\n");
-            }
-        }
-        for (int i = 0; i < rewrites.size(); i++) {
-            if (emitted.contains(i)) continue;
-            ResumeRewriteItemDto rw = rewrites.get(i);
-            if (isNonBlank(rw.getProjectName())
-                    && !bodyJoinedLower.contains(rw.getProjectName().trim().toLowerCase(Locale.ROOT))) {
-                out.append("### ").append(rw.getProjectName().trim()).append("\n");
-            }
-            String cleanRewrite = sanitizeTailoredResumeText(rw.getSuggestedRewrite());
-            if (!cleanRewrite.isEmpty()) {
-                out.append("- ").append(cleanRewrite).append("\n");
-            }
-        }
-        out.append("\n");
-    }
-
-    private static String detectMotherSectionHeading(String trimmedLine) {
-        if (trimmedLine.isEmpty()) return null;
-        if (trimmedLine.startsWith("# ") && !trimmedLine.startsWith("##")) {
-            return trimmedLine.substring(2).trim();
-        }
-        if (trimmedLine.startsWith("## ") && !trimmedLine.startsWith("###")) {
-            return trimmedLine.substring(3).trim();
-        }
-        if (trimmedLine.length() <= 16 && PLAIN_RESUME_HEADING.matcher(trimmedLine).matches()) {
-            return trimmedLine.replaceAll("^[【\\[]|[】\\]]?[:：]?$", "").trim();
-        }
-        return null;
-    }
-
-    private static boolean shouldSkipMotherSection(
-            String title,
-            boolean isH1,
-            List<String> body,
-            boolean hasSummary,
-            boolean hasSkills,
-            boolean hasProjects
-    ) {
-        if (!isNonBlank(title)) {
-            return true;
-        }
-        if (isPureContactOrMetaBlock(body)) {
-            return true;
-        }
-        String norm = title.replaceAll("[\\s·•・()（）【】\\[\\]：:_-]+", "").toLowerCase(Locale.ROOT);
-        if (norm.contains("个人简历") || norm.endsWith("简历") || norm.contains("已脱敏姓名")
-                || norm.equals("基本信息") || norm.equals("个人资料") || norm.equals("个人信息")
-                || norm.equals("基本资料") || norm.equals("个人概况")
-                || norm.equals("求职意向") || norm.equals("联系方式") || norm.equals("联系信息")
-                || norm.contains("母版已脱敏底稿") || norm.contains("请合并至对应履历位置")) {
-            return true;
-        }
-        // 母版顶部一级标题（# 姓名 / # 候选人抬头）只承接个人抬头与联系方式，绝不降级成正文二级章节落在个人优势下方
-        if (isH1) {
-            return true;
-        }
-        if (hasSummary && (norm.contains("个人优势") || norm.contains("个人总结")
-                || norm.contains("自我评价") || norm.contains("核心优势")
-                || norm.contains("个人简介") || norm.contains("职业概述"))) {
-            return true;
-        }
-        if (hasSkills && (norm.contains("核心技能") || norm.contains("专业技能")
-                || norm.contains("技能特长") || norm.contains("技能清单")
-                || norm.contains("技术栈") || norm.contains("擅长技能"))) {
-            return true;
-        }
-        if (hasProjects && (norm.contains("项目经历") || norm.contains("项目经验")
-                || norm.contains("核心项目") || norm.contains("代表项目") || norm.contains("主要项目"))) {
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean isPureContactOrMetaBlock(List<String> lines) {
-        if (lines == null || lines.isEmpty()) return true;
-        boolean sawNonBlank = false;
-        for (String line : lines) {
-            String trimmed = line != null ? line.trim() : "";
-            if (trimmed.isEmpty() || trimmed.matches("^---+$")) continue;
-            sawNonBlank = true;
-            if (!isContactOrMetaLine(trimmed)) {
+    public static boolean isLegacyBlankTemplateProject(ParsedResumeProjectDto proj) {
+        if (proj == null || !isNonBlank(proj.getName())) return false;
+        String normName = proj.getName().replaceAll("\\s+", "");
+        boolean templateName = normName.startsWith("公司/项目名称")
+                || "公司名称".equals(normName)
+                || "代表项目名称".equals(normName);
+        if (!templateName) {
+            return false;
+        }
+        List<String> hls = proj.getHighlights();
+        if (hls == null || hls.isEmpty()) {
+            return normName.startsWith("公司/项目名称");
+        }
+        for (String h : hls) {
+            if (!isNonBlank(h)) continue;
+            String t = h.trim();
+            if (!t.equals("负责的核心业务与职责")
+                    && !t.startsWith("取得的可量化成果（如 GMV")
+                    && !t.startsWith("取得的可量化成果（如业绩增长")
+                    && !t.equals("项目背景、核心职责与落地结果")) {
                 return false;
             }
         }
-        return sawNonBlank;
-    }
-
-    private static boolean isContactOrMetaLine(String rawLine) {
-        if (!isNonBlank(rawLine)) return false;
-        String cleaned = rawLine.trim()
-                .replaceFirst("^[>\\-*•]+\\s*", "")
-                .replace("**", "")
-                .trim();
-        if (cleaned.isEmpty()) return true;
-        if (cleaned.contains("[投递前请补回")) return true;
-        String[] parts = cleaned.split("\\s*[|｜]\\s*");
-        boolean matchedAny = false;
-        for (String part : parts) {
-            String p = part.trim();
-            if (p.isEmpty()) continue;
-            if (!CONTACT_OR_META_SEGMENT.matcher(p).matches()) {
-                return false;
-            }
-            matchedAny = true;
-        }
-        return matchedAny;
-    }
-
-    private static List<String> trimBlankEdges(List<String> lines) {
-        int start = 0;
-        int end = lines.size();
-        while (start < end && lines.get(start).trim().isEmpty()) start++;
-        while (end > start && lines.get(end - 1).trim().isEmpty()) end--;
-        return start >= end ? Collections.emptyList() : lines.subList(start, end);
-    }
-
-    private static List<String> buildPrioritizedRealSkills(PreferenceProfileDto profile, ResumeTailorPackDto pack) {
-        if (profile == null) return Collections.emptyList();
-        LinkedHashMap<String, String> allReal = new LinkedHashMap<>();
-        if (profile.getCoreSkills() != null) {
-            for (String s : profile.getCoreSkills()) {
-                if (isNonBlank(s)) allReal.putIfAbsent(s.trim().toLowerCase(Locale.ROOT), s.trim());
-            }
-        }
-        if (profile.getBonusSkills() != null) {
-            for (String s : profile.getBonusSkills()) {
-                if (isNonBlank(s)) allReal.putIfAbsent(s.trim().toLowerCase(Locale.ROOT), s.trim());
-            }
-        }
-        if (allReal.isEmpty()) return Collections.emptyList();
-
-        List<String> prioritized = new ArrayList<>();
-        Set<String> picked = new LinkedHashSet<>();
-        if (pack != null && pack.getKeywordAlignments() != null) {
-            for (ResumeKeywordAlignmentDto kw : pack.getKeywordAlignments()) {
-                if (kw == null || "GAP".equalsIgnoreCase(kw.getStatus()) || !isNonBlank(kw.getKeyword())) {
-                    continue;
-                }
-                String kwLower = kw.getKeyword().trim().toLowerCase(Locale.ROOT);
-                for (Map.Entry<String, String> entry : allReal.entrySet()) {
-                    if (!picked.contains(entry.getKey())
-                            && (entry.getKey().equals(kwLower) || entry.getKey().contains(kwLower) || kwLower.contains(entry.getKey()))) {
-                        prioritized.add(entry.getValue());
-                        picked.add(entry.getKey());
-                    }
-                }
-            }
-        }
-        for (Map.Entry<String, String> entry : allReal.entrySet()) {
-            if (!picked.contains(entry.getKey())) {
-                prioritized.add(entry.getValue());
-            }
-        }
-        return prioritized;
-    }
-
-    private static List<Integer> findAnchoredRewriteIndexes(String projectName, List<ResumeRewriteItemDto> rewrites) {
-        List<Integer> matched = new ArrayList<>();
-        if (!isNonBlank(projectName) || rewrites == null || rewrites.isEmpty()) {
-            return matched;
-        }
-        String normProj = projectName.trim().toLowerCase(Locale.ROOT);
-        for (int i = 0; i < rewrites.size(); i++) {
-            ResumeRewriteItemDto rw = rewrites.get(i);
-            if (rw == null || !isNonBlank(rw.getSuggestedRewrite())) continue;
-            String bucket = classifyRewriteSection(rw.getSection());
-            if ("SUMMARY".equals(bucket) || "SKILLS".equals(bucket)
-                    || "EDUCATION".equals(bucket) || "AWARDS".equals(bucket)) {
-                continue;
-            }
-            String targetName = rw.getProjectName() != null ? rw.getProjectName().trim().toLowerCase(Locale.ROOT) : "";
-            if (!targetName.isEmpty() && (targetName.equals(normProj) || targetName.contains(normProj) || normProj.contains(targetName))) {
-                matched.add(i);
-            }
-        }
-        return matched;
+        return true;
     }
 
     private static String escapeMdCell(String s) {

@@ -102,15 +102,19 @@ public class ResumeResolutionService {
             Long trackId,
             Path imagePath,
             String imageUrl,
-            List<ParsedResumeProjectDto> projects
+            List<ParsedResumeProjectDto> projects, boolean imagePredatesSuggestion
     ) {
+        public ResolvedResumeSnapshot(Long resumeId, String title, String source, String text, String greeting,
+                                      String background, Long track, Path image, String url, List<ParsedResumeProjectDto> projects) {
+            this(resumeId,title,source,text,greeting,background,track,image,url,projects,false);
+        }
         public boolean hasImage() {
             return imagePath != null;
         }
 
         public ResumePreview preview() {
-            return new ResumePreview(resumeId, title, source, hasImage(), imageUrl, directGreetingText,
-                    new PreviewSelection(resumeId, trackId, source, hasImage() ? imageDigest(readImageBytes()) : null));
+            return new ResumePreview(resumeId, title, source, hasImage(), imageUrl, directGreetingText, imagePredatesSuggestion,
+                    new PreviewSelection(resumeId, trackId, source, hasImage() ? imageDigest(readImageBytes()) : null, imagePredatesSuggestion));
         }
 
         public byte[] readImageBytes() {
@@ -128,6 +132,9 @@ public class ResumeResolutionService {
                 throw new IllegalArgumentException("匹配的简历已变更，请重新预览后再试");
             }
             if (!sendImage) return null;
+            if (imagePredatesSuggestion && !expected.imagePredatesSuggestion()) {
+                throw new IllegalArgumentException("预览后简历正文已更新，请核对图片简历并重新预览");
+            }
             byte[] image = hasImage() ? readImageBytes() : null;
             if (image == null || !Objects.equals(expected.imageSha256(), imageDigest(image))) {
                 throw new IllegalArgumentException("图片简历已变更，请重新预览后再试");
@@ -137,9 +144,13 @@ public class ResumeResolutionService {
     }
 
     public record ResumePreview(Long resumeId, String title, String source, boolean hasImage, String imageUrl,
-                                String directGreetingText, PreviewSelection selection) {}
+                                String directGreetingText, boolean imagePredatesSuggestion, PreviewSelection selection) {}
 
-    public record PreviewSelection(Long resumeId, Long trackId, String source, String imageSha256) {}
+    public record PreviewSelection(Long resumeId, Long trackId, String source, String imageSha256, boolean imagePredatesSuggestion) {
+        public PreviewSelection(Long resumeId, Long trackId, String source, String imageSha256) {
+            this(resumeId,trackId,source,imageSha256,false);
+        }
+    }
 
     private static String imageDigest(byte[] image) {
         try {
@@ -210,7 +221,7 @@ public class ResumeResolutionService {
         if (ctx.explicitResumeId() != null) {
             UserResumeEntity explicit = userResumeMapper != null && ctx.explicitResumeId() > 0
                     ? userResumeMapper.selectById(ctx.explicitResumeId()) : null;
-            if (explicit == null) throw new SelectedResumeMissingException();
+            if (explicit == null || !explicit.isDeliverable()) throw new SelectedResumeMissingException();
             return buildFromEntity(explicit, SOURCE_EXPLICIT, profile, false, trackId, trackSayHiOverride);
         }
 
@@ -223,20 +234,20 @@ public class ResumeResolutionService {
         }
 
         // 3. M1.5：求职岗位（Job Track）绑定母版路由（优先级：显式指定 > 本岗定制 > 岗位轨道绑定 > 平台默认 > 全局默认 > 历史兜底）
-        if (trackMatch != null && trackMatch.resume() != null) {
+        if (trackMatch != null && trackMatch.resume() != null && trackMatch.resume().isDeliverable()) {
             // 轨道显式绑定母版时严禁静默回退到旧全局单图，避免跨方向发错简历图
             return buildFromEntity(trackMatch.resume(), SOURCE_TRACK_BOUND, profile, false, trackId, trackSayHiOverride);
         }
 
         // 4. 平台默认绑定简历（如 boss_config.default_resume_id）
         UserResumeEntity platformDefault = platformDefaultLookup.apply(ctx.platform());
-        if (platformDefault != null) {
+        if (platformDefault != null && platformDefault.isDeliverable()) {
             return buildFromEntity(platformDefault, SOURCE_PLATFORM_DEFAULT, profile, true, trackId, trackSayHiOverride);
         }
 
         // 5. 全局活跃默认简历（user_preference_profile.active_resume_id 或 is_active=1）
         UserResumeEntity activeEntity = resolveGlobalActive(track == null ? profile : safeLoadProfile(null));
-        if (activeEntity != null) {
+        if (activeEntity != null && activeEntity.isDeliverable()) {
             return buildFromEntity(activeEntity, SOURCE_ACTIVE_RESUME, profile, true, trackId, trackSayHiOverride);
         }
 
@@ -386,7 +397,7 @@ public class ResumeResolutionService {
                 trackId,
                 imagePath,
                 imageUrl,
-                projects
+                projects, tailored && userResumeService != null && userResumeService.isOutdatedResumeImage(entity)
         );
     }
 

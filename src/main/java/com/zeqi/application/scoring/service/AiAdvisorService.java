@@ -61,6 +61,9 @@ public class AiAdvisorService {
     private ApplicationTrackerService applicationTrackerService;
 
     @Autowired(required = false)
+    private UserResumeService userResumeService;
+
+    @Autowired(required = false)
     private PlatformJobAdapterRegistry adapterRegistry;
 
     @Autowired(required = false)
@@ -364,6 +367,7 @@ public class AiAdvisorService {
         int countGo = 0, countVerify = 0, countBackup = 0, countSkip = 0, countActive = 0, countPrep = 0, countTailor = 0;
         int countTracked = 0, countInterview = 0;
 
+        var tailoredScopes = userResumeService == null ? Set.<UserResumeService.JobScope>of() : userResumeService.tailorScopes(normPlatform);
         for (String jk : poolKeys) {
             List<JobEvaluationEntity> preChoices = preByJob.getOrDefault(jk, List.of());
             JobEvaluationEntity aiEval = bestEvaluation(aiByJob.getOrDefault(jk, List.of()));
@@ -427,7 +431,13 @@ public class AiAdvisorService {
             }
 
             boolean hasPrep = evaluated && AiDeepAnalysisService.parseInterviewPrep(aiEval.getInterviewPrepJson()) != null;
-            boolean hasTailor = evaluated && AiDeepAnalysisService.parseResumeTailor(aiEval.getResumeTailorJson()) != null;
+            Long scope = jobTrackService == null ? null : trackId;
+            boolean hasTailor = job != null && tailoredScopes.contains(new UserResumeService.JobScope(job.getId(),scope));
+            boolean hasLegacy = job != null && UserResumeService.defaultTrack(scope)
+                    && tailoredScopes.contains(new UserResumeService.JobScope(job.getId(),UserResumeService.legacyTrack(scope)));
+            if (!hasTailor && (hasLegacy || (evaluated && AiDeepAnalysisService.parseResumeTailor(aiEval.getResumeTailorJson()) != null))) {
+                hasTailor = userResumeService == null || !userResumeService.wasTailorDismissed(normPlatform,job.getId(),scope);
+            }
 
             AiAdvisorPoolItemDto dto = AiAdvisorPoolItemDto.builder()
                     .jobId(job.getId())

@@ -409,6 +409,8 @@ public final class ScoringModels {
         // Phase 5-C：跨平台同公司 / 同岗位关联提示（防重复投递、快速对照多平台薪资）
         @Builder.Default
         private List<CrossPlatformJobRef> crossPlatformMatches = new ArrayList<>();
+        // T-22：公司背调预警与人工备注轻量回流徽章（仅本页去重批量读取本地缓存，不参与规则算分）
+        private CompanyResearchBadgeDto companyResearchBadge;
 
         // T-23：央国企招聘扩展字段（前 4 商业平台为 null / 空列表）
         private LocalDateTime deadlineAt;
@@ -421,6 +423,21 @@ public final class ScoringModels {
         private String companyTier;        // CENTRAL_SOE / PROVINCIAL_SOE / MUNICIPAL_SOE / STATE_BANK / PUBLIC_INSTITUTION / OTHER
         @Builder.Default
         private List<String> riskFlags = new ArrayList<>();
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class CompanyResearchBadgeDto {
+        private int redFlagCount;
+        private int highRiskCount;
+        @Builder.Default
+        private List<String> redFlagHighlights = new ArrayList<>();
+        private boolean hasUserNotes;
+        private String userNotesPreview;
+        private boolean hasCachedResearch;
+        private boolean cacheExpired;
     }
 
     @Data

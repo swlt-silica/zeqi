@@ -69,7 +69,6 @@ import { openInControlledBrowser } from '@/lib/controlled-browser'
 import { getPlatformDescriptor, getPlatformOnlineResumeUrl } from '@/lib/platforms'
 import { isImeSafeEnter } from '@/lib/utils'
 import { useLocalStorageValue } from '@/lib/useLocalStorageValue'
-import { useAiActionConfirm } from '@/app/components/useAiActionConfirm'
 import {
   LOCAL_PRINT_CONTACT_STORAGE_KEY,
   hasLocalPrintContact,
@@ -238,12 +237,11 @@ export default function ResumesCenterPage() {
     jobId?: number | null
     trackId?: number | null
   }>({})
+  const [urlEditResumeId, setUrlEditResumeId] = useState<number | null>(null)
 
   const [dragging, setDragging] = useState(false)
-  const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
   const [busyStage, setBusyStage] = useState<string | null>(null)
   const [imageBusy, setImageBusy] = useState(false)
-  const [composingTailoredAi, setComposingTailoredAi] = useState(false)
   const [imageVersion, setImageVersion] = useState(() => Date.now())
   const [zoomImageOpen, setZoomImageOpen] = useState(false)
   const [sanitizeExpanded, setSanitizeExpanded] = useState(false)
@@ -328,10 +326,11 @@ export default function ResumesCenterPage() {
   const detail = loadedDetail?.resume.id === activeInspectId ? loadedDetail : null
   useLayoutEffect(() => {
     inspectIdRef.current = activeInspectId
-    detailRequest.current++
+    const requests = detailRequest
+    requests.current++
     return () => {
       inspectIdRef.current = null
-      detailRequest.current++
+      requests.current++
     }
   }, [activeInspectId])
 
@@ -461,12 +460,6 @@ export default function ResumesCenterPage() {
           return tailoreds[0]?.id ?? null
         })
 
-        if (typeof resList.value.syncedFromAdvisor === 'number' && resList.value.syncedFromAdvisor > 0) {
-          setNotice({
-            type: 'info',
-            text: `已自动同步 ${resList.value.syncedFromAdvisor} 份来自「AI 参谋 → AI 简历优化」的历史优化方案至本库。`,
-          })
-        }
       }
     } catch {
       setNotice({ type: 'error', text: '无法加载简历档案列表，请确认后端服务运行正常。' })
@@ -554,6 +547,10 @@ export default function ResumesCenterPage() {
       const ridRaw = params.get('resumeId')
       if (ridRaw && !Number.isNaN(Number(ridRaw)) && Number(ridRaw) > 0) {
         urlResumeId = Number(ridRaw)
+        const editParam = params.get('edit')
+        if (editParam === '1' || editParam === 'true') {
+          setUrlEditResumeId(urlResumeId)
+        }
       }
     }
     void loadList({ urlResumeId, urlTab, urlTrackId, hasUrlJobIntent })
@@ -740,10 +737,26 @@ export default function ResumesCenterPage() {
           text: '已在本机提取并脱敏保存，请在弹窗中核对正文后再确认是否交给 AI 整理。',
         })
       } else {
-        setNotice({
-          type: 'success',
-          text: data.message || '已保存简历原版，可随时编辑。',
-        })
+        const routineLocalInfoRe =
+          /^(已按你的选择使用本地规则提取|当前未配置 AI 模型，已使用本地规则完成基础提取)/
+        const actionableWarnings = Array.isArray(data.warnings)
+          ? (data.warnings as string[])
+              .map((w) => (typeof w === 'string' ? w.trim() : ''))
+              .filter((w) => w.length > 0 && !routineLocalInfoRe.test(w))
+          : []
+        const prioritizedWarning =
+          actionableWarnings.find((w) => /上限|截断|截取/.test(w)) || actionableWarnings[0]
+        if (prioritizedWarning) {
+          setNotice({
+            type: 'warning',
+            text: `${data.message || '已保存简历原版'}。注意：${prioritizedWarning}`,
+          })
+        } else {
+          setNotice({
+            type: 'success',
+            text: data.message || '已保存简历原版，可随时编辑。',
+          })
+        }
       }
     } catch {
       setNotice({ type: 'error', text: '网络异常，无法连接后端简历服务。' })
@@ -1034,7 +1047,7 @@ export default function ResumesCenterPage() {
       const res = await fetch(`${API_BASE}/api/resumes/${id}/content`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({...payload, expectedUpdatedAt:detail.resume.updatedAt}),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success || data.resume?.id !== id) {
@@ -1140,7 +1153,7 @@ export default function ResumesCenterPage() {
     setBusyStage('正在删除简历版本...')
     setNotice(null)
     try {
-      const res = await fetch(`${API_BASE}/api/resumes/${target.id}`, { method: 'DELETE' })
+      const res = await fetch(`${API_BASE}/api/resumes/${target.id}?expectedUpdatedAt=${encodeURIComponent(target.updatedAt||"")}`, { method: 'DELETE' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
         setDeleteResumeTarget(null)
@@ -1178,7 +1191,7 @@ export default function ResumesCenterPage() {
       const res = await fetch(`${API_BASE}/api/resumes/batch-delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids, versions:Object.fromEntries(tailoredResumes.map(r=>[r.id,r.updatedAt])) }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
@@ -1233,11 +1246,12 @@ export default function ResumesCenterPage() {
     try {
       const targetMd = (overrideMarkdown !== undefined ? overrideMarkdown : markdownDraft).trim()
       const currentSavedMd = (detail.draft.structuredMarkdown ?? detail.sanitizedText ?? '').trim()
+      let expectedUpdatedAt = detail.resume.updatedAt
       if (targetMd && targetMd !== currentSavedMd) {
         const saved = await fetch(`${API_BASE}/api/resumes/${selectedResume.id}/content`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ structuredMarkdown: targetMd }),
+          body: JSON.stringify({ structuredMarkdown: targetMd, expectedUpdatedAt }),
         })
         const savedData = await saved.json().catch(() => ({}))
         if (!saved.ok || !savedData.success) {
@@ -1245,13 +1259,14 @@ export default function ResumesCenterPage() {
           return
         }
         if (inspectIdRef.current !== selectedResume.id) return
+        expectedUpdatedAt = savedData.resume.updatedAt
       }
       const localContact = loadLocalPrintContact()
       const hasContact = hasLocalPrintContact(localContact)
       const res = await fetch(`${API_BASE}/api/resumes/${selectedResume.id}/render-markdown-image`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(hasContact ? { contactHeader: localContact } : {}),
+        body: JSON.stringify({ expectedUpdatedAt, contactHeader: hasContact ? localContact : undefined }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
@@ -1283,6 +1298,7 @@ export default function ResumesCenterPage() {
     try {
       const formData = new FormData()
       formData.append('file', file)
+      if (selectedResume.updatedAt) formData.append('expectedUpdatedAt',selectedResume.updatedAt)
       const res = await fetch(`${API_BASE}/api/resumes/${selectedResume.id}/image`, {
         method: 'POST',
         body: formData,
@@ -1309,7 +1325,7 @@ export default function ResumesCenterPage() {
     setImageBusy(true)
     setNotice(null)
     try {
-      const res = await fetch(`${API_BASE}/api/resumes/${selectedResume.id}/image`, { method: 'DELETE' })
+      const res = await fetch(`${API_BASE}/api/resumes/${selectedResume.id}/image?expectedUpdatedAt=${encodeURIComponent(selectedResume.updatedAt||"")}`, { method: 'DELETE' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
         setNotice({ type: 'error', text: data.message || '移除图片简历失败' })
@@ -1399,6 +1415,10 @@ export default function ResumesCenterPage() {
 
   const handleOpenSyncProfileModal = () => {
     if (!detail) return
+    if (detail.resume.generatedOrigin==='AI_OPTIMIZED') {
+      setNotice({type:'info',text:'请从原始母版回填求职意向。优化后的描述不会自动作为能力证明。'})
+      return
+    }
     const boundTrack = tracks.find((t) => t.resumeId === detail.resume.id)
     const fallbackTrack = tracks.find((t) => t.isDefault) ?? tracks[0] ?? null
     const initialTrack = boundTrack ?? fallbackTrack
@@ -1517,106 +1537,77 @@ export default function ResumesCenterPage() {
     setAdviceModalOpen(true)
   }
 
-  const handleRegenerateAdvice = async () => {
-    if (!selectedResume || regeneratingAdvice) return
-    const sourceMasterId =
-      (selectedResume.parentResumeId && masterById.has(selectedResume.parentResumeId)
-        ? selectedResume.parentResumeId
-        : tailorSourceMaster?.id) ?? null
-    if (!sourceMasterId || !selectedResume.targetJobId) {
+  const changeVersion = async (action: string, params: Record<string,unknown> = {}, onError?: (message:string)=>void) => {
+    if (!selectedResume || !detail || regeneratingAdvice || selectedResume.id !== detail.resume.id) return false
+    const target = detail.resume
+    const reportError = (text:string) => {
+      if (onError && inspectIdRef.current===target.id) onError(text)
+      else setNotice({type:'error',text})
+    }
+    const sourceId = target.pendingCandidate?.sourceResumeId ?? target.parentResumeId
+    const generating = action === 'generate'
+    const previous = target.pendingCandidate || detail.tailorReport
+    if (generating && !sourceId) {
       setAdviceModalOpen(true)
-      return
+      return false
     }
     setRegeneratingAdvice(true)
     setNotice(null)
     try {
-      const res = await fetch(`${API_BASE}/api/resumes/${sourceMasterId}/tailor`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          platform: selectedResume.targetPlatform || 'boss',
-          jobId: selectedResume.targetJobId,
-          trackId: selectedResume.targetTrackId,
-        }),
+      const url = generating ? '/'+sourceId+'/tailor' : '/'+target.id+'/versions/'+action
+      const response = await fetch(API_BASE+'/api/resumes'+url, {
+        method:'POST', headers:{'Content-Type':'application/json','X-ZeQi-Request':'1'},
+        body:JSON.stringify({...(generating ? {
+          workspaceId:target.id, mode:target.tailorMode, platform:target.targetPlatform,
+          jobId:target.targetJobId,trackId:target.targetTrackId,customJobTitle:target.targetJobTitle,
+          customCompanyName:target.targetCompanyName,customJdText:previous?.customJdText,
+        } : {}), ...params, expectedUpdatedAt:target.updatedAt}),
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.success) {
-        if (data.code === 'SUGGESTION_SAVE_FAILED' && data.tailor) {
-          setPendingSuggestion(data.tailor)
+      const result = await response.json().catch(()=>({}))
+      if (!response.ok || !result.success) {
+        if (result.code==='SUGGESTION_SAVE_FAILED' && result.tailor) {
+          setPendingSuggestion(result.tailor)
           setAdviceModalOpen(true)
         }
-        setNotice({ type: 'error', text: data.message || '重新生成简历优化方案失败' })
-        return
-      }
-      const nextId: number = data.savedResumeId ?? selectedResume.id
-      await loadList({ selectTailoredId: nextId })
-      await loadDetail(nextId)
-      setNotice({ type: 'success', text: data.message || '已重新生成并覆盖保存该岗位的 AI 简历优化方案' })
-    } catch {
-      setNotice({ type: 'error', text: '重新生成简历优化方案时发生网络异常' })
-    } finally {
-      setRegeneratingAdvice(false)
-    }
-  }
-
-  const handleComposeTailoredMarkdown = async (adoptedIndexes: number[]) => {
-    if (!selectedResume || composingTailoredAi) return
-    const targetId = selectedResume.id
-    const pickedCount = adoptedIndexes.length
-    confirmAiAction({
-      title: '使用 AI 零编造融合为完整简历？',
-      description:
-        pickedCount > 0
-          ? `将基于来源母版完整履历与你已勾选的 ${pickedCount} 条改写建议，由 AI 融合润色为可直接投递的定制版正文（覆盖当前右侧草稿，来源母版不受影响）。`
-          : '将基于来源母版完整履历与全部改写建议，由 AI 融合润色为自然连贯、可直接投递的定制版正文（覆盖当前草稿，来源母版不受影响）。',
-      confirmLabel: '确认 AI 融合润色',
-      onConfirm: async () => {
-        setComposingTailoredAi(true)
-        setNotice(null)
-        try {
-          const res = await fetch(`${API_BASE}/api/resumes/${targetId}/compose-tailored-markdown`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(pickedCount > 0 ? { adoptedIndexes } : {}),
-          })
-          const data = await res.json().catch(() => ({}))
-          if (!res.ok || !data.success || !data.resume) {
-            setNotice({ type: 'error', text: data.message || 'AI 融合定制版简历失败' })
-            return
-          }
-          if (inspectIdRef.current === targetId) {
-            const nextDetail: ResumeDetailState = {
-              resume: data.resume,
-              draft: data.draft || detail?.draft || {
-                coreSkills: [],
-                bonusSkills: [],
-                suggestedTargetRoles: [],
-                projects: [],
-                structuredMarkdown: '',
-                summaryText: '',
-              },
-              sanitizedText: data.sanitizedText ?? detail?.sanitizedText ?? '',
-              summaryText: data.summaryText ?? data.resume.summaryText ?? '',
-              sanitizeSummary: data.sanitizeSummary ?? detail?.sanitizeSummary,
-              warnings: Array.isArray(data.warnings) ? data.warnings : detail?.warnings ?? [],
-              tailorReport: data.tailorReport ?? detail?.tailorReport ?? null,
-            }
-            detailRequest.current++
-            setDetail(nextDetail)
-            setMarkdownDraft(nextDetail.draft.structuredMarkdown || '')
-          }
-          setResumes((prev) => prev.map((r) => (r.id === data.resume.id ? data.resume : r)))
-          setNotice({
-            type: 'success',
-            text: data.message || '已完成 AI 融合润色，可直接预览、存 PDF、导出 .md 或生成图片简历。',
-          })
-        } catch {
-          setNotice({ type: 'error', text: 'AI 融合定制版简历时发生网络异常，请稍后重试。' })
-        } finally {
-          setComposingTailoredAi(false)
+        if (action==='fact' && response.status===409 && inspectIdRef.current===target.id) {
+          // 只刷新版本，不在用户未核对的情况下自动重试写入。
+          await loadDetail(target.id)
         }
-      },
-    })
+        reportError(result.message || '未能保存，当前内容仍保留在页面上。')
+        return false
+      }
+      const message = ({accept:'定稿已采纳',discard:'已放弃候选草稿',rollback:'已恢复上一版定稿',
+        fact:'已保存至职业经历素材',copy:'已另存副本，不会自动用于投递',generate:'候选稿已更新，请核对后采纳'} as Record<string,string>)[action] || '已保存'
+      if (inspectIdRef.current !== target.id) {
+        void loadList()
+        setNotice({type:'success',text:message})
+        return true
+      }
+      const saved = result.detail?.resume as ResumeSummary | undefined
+      if (action==='master' && saved) {
+        setTopTab('masters')
+        setSelectedMasterId(saved.id)
+        setDetailSubTab('profile')
+        await loadList({selectMasterId:saved.id})
+        setNotice({type:'success',text:'已另存新母版。可在这里将它设为默认或绑定求职方向。'})
+      } else if (action==='discard' && !saved) {
+        setTailoredView('list')
+        setSelectedTailoredId(null)
+        await loadList()
+        setNotice({type:'success',text:message})
+      } else {
+        const next = saved?.id ?? target.id
+        if (next!==target.id) setSelectedTailoredId(next)
+        await loadList({selectTailoredId:next})
+        if (next===target.id) await loadDetail(next)
+        setImageVersion(Date.now())
+        setNotice({type:'success',text:message})
+      }
+      return true
+    } catch {
+      reportError('连接中断，请核对当前版本后再试。')
+      return false
+    } finally { setRegeneratingAdvice(false) }
   }
 
   const currentImageUrl =
@@ -1742,7 +1733,7 @@ export default function ResumesCenterPage() {
               <Button
                 type="button"
                 size="sm"
-                disabled={savingContent || !markdownDirty}
+                disabled={savingContent || !markdownDirty || markdownDraft.trim().length > 12000}
                 onClick={() =>
                   void handleSaveContent(
                     { structuredMarkdown: markdownDraft.trim() },
@@ -1798,7 +1789,9 @@ export default function ResumesCenterPage() {
                   />
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span>支持 # / ## / ### 标题、- 列表、**加粗** 与 &gt; 摘要块</span>
-                    <span className="tabular-nums">{markdownDraft.length} / 5500 字</span>
+                    <span className={`tabular-nums ${markdownDraft.length > 12000 ? 'text-rose-600 dark:text-rose-400 font-medium' : ''}`}>
+                      {markdownDraft.length} / 12000 字{markdownDraft.length > 12000 ? '（超出上限，请精简后再保存）' : ''}
+                    </span>
                   </div>
                 </div>
               )}
@@ -2670,6 +2663,9 @@ export default function ResumesCenterPage() {
                                     </span>
                                   </Tooltip>
                                 )}
+                                {selectedResume.generatedOrigin === 'AI_OPTIMIZED' && (
+                                  <span className="rounded-md bg-primary/10 px-2 py-1 text-xs text-primary">优化稿另存</span>
+                                )}
                                 {isActiveMaster && (
                                   <span className="inline-flex items-center gap-1 rounded-lg bg-primary/10 border border-primary/20 px-2 py-0.5 text-[11px] font-semibold text-primary shrink-0 whitespace-nowrap">
                                     <Star className="h-3 w-3 fill-current" />
@@ -2999,6 +2995,8 @@ export default function ResumesCenterPage() {
         ) : tailoredResumes.length === 0 ? (
           /* 0 份优化建议时：全宽内联展示新建优化建议表单（生成完即自动落盘并直达全宽详情） */
           <TailorAdviceModal
+            existing={tailoredResumes}
+            tracks={tracks}
             pendingSuggestion={pendingSuggestion}
             onPendingSuggestionChange={setPendingSuggestion}
             inlineMode
@@ -3166,9 +3164,12 @@ export default function ResumesCenterPage() {
                   <TailorAdviceBoard
                     key={selectedResume.id}
                     resume={selectedResume}
+                    tracks={tracks}
+                    onVersion={changeVersion}
                     tailorReport={detail.tailorReport}
                     summaryText={detail.summaryText}
                     fallbackMarkdown={detail.draft.structuredMarkdown || detail.sanitizedText || ''}
+                    initialEditMode={urlEditResumeId === selectedResume.id}
                     parentMaster={
                       selectedResume.parentResumeId
                         ? masterById.get(selectedResume.parentResumeId) ?? null
@@ -3176,7 +3177,6 @@ export default function ResumesCenterPage() {
                     }
                     saving={savingContent}
                     regenerating={regeneratingAdvice}
-                    composingAi={composingTailoredAi}
                     aiConfigured={aiConfigured}
                     imageBusy={imageBusy}
                     imageVersion={imageVersion}
@@ -3192,18 +3192,11 @@ export default function ResumesCenterPage() {
                       setEditingTitle(false)
                       setTitleDraft(selectedResume.title || '')
                     }}
-                    onSaveGreeting={async (greeting) => {
-                      await handleSaveContent({ summaryText: greeting }, '已保存本岗专属打招呼开场白')
-                    }}
-                    onSaveTailoredMarkdown={async (markdown) => {
-                      await handleSaveContent({ structuredMarkdown: markdown }, '已保存岗位定制版简历正文')
-                    }}
-                    onComposeWithAi={handleComposeTailoredMarkdown}
+                    onSaveEdited={async (markdown,greeting) => handleSaveContent({structuredMarkdown:markdown,summaryText:greeting},'定稿已更新')}
                     onRenderTailoredImage={async (markdown) => {
                       await handleRenderMarkdownImage(markdown)
                     }}
                     onNotice={(n) => setNotice(n)}
-                    onRegenerate={handleRegenerateAdvice}
                     onDeleteResume={async () => {
                       await handleDelete(selectedResume)
                     }}
@@ -3216,7 +3209,6 @@ export default function ResumesCenterPage() {
                     onDeleteImage={handleDeleteVersionImage}
                     onOpenZoomImage={() => setZoomImageOpen(true)}
                     onOpenBossGreeting={handleOpenBossGreeting}
-                    onMasterAdopted={() => void loadList()}
                   />
                 )}
               </div>
@@ -3227,6 +3219,8 @@ export default function ResumesCenterPage() {
 
       {/* 新建岗位优化建议弹窗（仅在已有至少 1 份建议时弹出，0 份时直接内联展示） */}
       <TailorAdviceModal
+            existing={tailoredResumes}
+            tracks={tracks}
         open={adviceModalOpen && tailoredResumes.length > 0}
         pendingSuggestion={pendingSuggestion}
         onPendingSuggestionChange={setPendingSuggestion}
@@ -3509,7 +3503,6 @@ export default function ResumesCenterPage() {
         }}
       />
 
-      {aiConfirmDialog}
 
       <BossGreetingConfirmModal
         job={greetingModalJob}

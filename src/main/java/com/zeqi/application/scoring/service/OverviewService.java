@@ -588,6 +588,11 @@ public class OverviewService {
                 bossRecommendationService.attachCrossPlatformMatchesFromPreloaded(
                         entry.getKey(), entry.getValue(), allCanonicalByPlatform);
             }
+            List<RecommendationItemDto> allSelectedJobs = selectedPriority.stream()
+                    .map(TaggedPriorityJob::job)
+                    .filter(Objects::nonNull)
+                    .toList();
+            bossRecommendationService.attachCompanyResearchBadges(allSelectedJobs);
         }
         List<Map<String, Object>> priorityItems = new ArrayList<>();
         for (TaggedPriorityJob tagged : selectedPriority) {

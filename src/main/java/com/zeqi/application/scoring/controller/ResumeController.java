@@ -8,6 +8,7 @@ import com.zeqi.application.scoring.service.OnboardingTaskService;
 import com.zeqi.application.scoring.service.ResumeSanitizer;
 import com.zeqi.application.scoring.service.ResumeTailorService;
 import com.zeqi.application.scoring.service.UserResumeService;
+import com.zeqi.application.scoring.service.ResumeVersionConflictException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -146,10 +147,6 @@ public class ResumeController {
      */
     @GetMapping
     public ResponseEntity<Map<String, Object>> listResumes() {
-        int syncedFromAdvisor = 0;
-        if (resumeTailorService != null) {
-            syncedFromAdvisor = resumeTailorService.syncMissingAdvisorTailors();
-        }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("success", true);
         resp.put("resumes", userResumeService.listResumes());
@@ -158,7 +155,7 @@ public class ResumeController {
         resp.put("maxTailoredCount", ResumeModels.MAX_TAILORED_RESUME_COUNT);
         resp.put("masterCount", userResumeService.countMasterResumes());
         resp.put("tailoredCount", userResumeService.countTailoredResumes());
-        resp.put("syncedFromAdvisor", syncedFromAdvisor);
+        resp.put("syncedFromAdvisor", 0);
         resp.put("aiConfigured", userResumeService.isAiConfigured());
         resp.put("resumeSyncSupportedPlatforms", userResumeService.listResumeSyncSupportedPlatforms());
         return ResponseEntity.ok(resp);
@@ -182,6 +179,12 @@ public class ResumeController {
     @ModelAttribute
     void requireLocalOnlineResumeSync(HttpServletRequest request) {
         Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        if (pattern!=null && pattern.toString().contains("/versions/")) {
+            LocalAccessGuard.requireLocalAccess(request, "请在本机或已解锁的会话中管理定制稿");
+            if (!"1".equals(request.getHeader("X-ZeQi-Request")))
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "请通过择栖页面操作");
+            return;
+        }
         if (pattern == null || !pattern.toString().startsWith("/api/resumes/sync-platform/")) return;
         LocalAccessGuard.requireLocalAccess(request, "在线简历同步仅支持本机或已解锁的访问会话");
     }
@@ -427,13 +430,18 @@ public class ResumeController {
             if (ids.isEmpty()) {
                 return ResponseEntity.badRequest().body(errorBody("请先选择要删除的简历版本"));
             }
-            java.util.List<Long> deleted = userResumeService.deleteResumesBatch(ids);
+            Map<?,?> versions = body.get("versions") instanceof Map<?,?> map ? map : Map.of();
+            java.util.List<Long> deleted = userResumeService.deleteChecked(ids,versions);
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("deletedIds", deleted);
             resp.put("deletedCount", deleted.size());
             resp.put("message", "已批量清理 " + deleted.size() + " 份简历版本");
             return ResponseEntity.ok(resp);
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
         } catch (Exception e) {
             log.error("批量删除简历失败", e);
             return ResponseEntity.internalServerError().body(errorBody("批量清理失败：" + e.getMessage()));
@@ -507,6 +515,7 @@ public class ResumeController {
             @RequestBody ResumeModels.UpdateResumeContentRequest body
     ) {
         try {
+            userResumeService.requireClientVersion(id,body.getExpectedUpdatedAt());
             UserResumeService.ResumeDetailResult detail = userResumeService.updateResumeContent(id, body);
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
@@ -516,12 +525,15 @@ public class ResumeController {
             resp.put("summaryText", detail.summaryText());
             resp.put("sanitizeSummary", detail.sanitizeSummary());
             resp.put("warnings", detail.warnings());
+            resp.put("tailorReport", detail.tailorReport());
             resp.put("message", "已保存简历修改");
             return ResponseEntity.ok(resp);
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (Exception e) {
             log.error("保存简历编辑内容失败 (id={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("保存编辑内容失败：" + e.getMessage()));
@@ -539,7 +551,9 @@ public class ResumeController {
     ) {
         try {
             ResumeModels.LocalContactHeaderDto contactHeader = body != null ? body.getContactHeader() : null;
-            UserResumeService.SyncBossImageResult result = userResumeService.renderMarkdownToBossImage(id, contactHeader);
+            var expected = body!=null ? body.getExpectedUpdatedAt() : null;
+            userResumeService.requireClientVersion(id,expected);
+            UserResumeService.SyncBossImageResult result = userResumeService.renderMarkdownToBossImage(id, contactHeader,expected);
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("resume", result.resume());
@@ -559,6 +573,8 @@ public class ResumeController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (Exception e) {
             log.error("正文渲染图片简历失败 (id={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("正文渲染图片失败：" + e.getMessage()));
@@ -588,14 +604,16 @@ public class ResumeController {
             resp.put("sanitizeSummary", detail.sanitizeSummary());
             resp.put("warnings", detail.warnings());
             resp.put("tailorReport", detail.tailorReport());
-            resp.put("message", "已由 AI 零编造融合为完整定制版简历，可直接预览、存 PDF、导出 .md 或生成图片简历");
+            resp.put("message", "已生成候选稿，请核对后采纳");
             return ResponseEntity.ok(resp);
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
-        } catch (IllegalStateException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
+        } catch (ResumeTailorService.SuggestionSaveException e) {
+            return tailorSaveFailure(e);
         } catch (Exception e) {
             log.error("AI 融合定制版完整简历失败 (id={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("AI 融合定制版简历失败：" + e.getMessage()));
@@ -634,7 +652,11 @@ public class ResumeController {
                     .body(errorBody("AI 岗位定制服务尚未初始化"));
         }
         try {
+            // 未携带观察到的版本只允许首次生成，不得用服务端刚读到的时间替代旧页面版本。
+            if (body.getExpectedUpdatedAt()==null) body.setExpectNew(true);
             return savedTailorResponse(resumeTailorService.tailorResume(id, body));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (ResumeTailorService.SuggestionSaveException e) {
             return tailorSaveFailure(e);
         } catch (NoSuchElementException e) {
@@ -683,11 +705,21 @@ public class ResumeController {
         } catch (Exception e) {
             log.debug("已保存建议，详情暂不可读 (id={})", result.getSavedResumeId(), e);
         }
-        resp.put("message", "已保存岗位优化建议");
+        resp.put("message", "已保存候选稿，确认采纳后才能用于投递");
         return ResponseEntity.ok(resp);
     }
 
     private static ResponseEntity<Map<String, Object>> tailorSaveFailure(ResumeTailorService.SuggestionSaveException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof ResumeVersionConflictException || cause instanceof com.zeqi.application.career.CareerModels.Conflict) {
+            Map<String, Object> resp = errorBody(cause.getMessage());
+            resp.put("code", "TAILOR_VERSION_CONFLICT");
+            resp.put("tailor", e.result());
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(resp);
+        }
+        if (cause instanceof IllegalArgumentException) {
+            return ResponseEntity.badRequest().body(errorBody(cause.getMessage()));
+        }
         Map<String, Object> resp = errorBody(e.getMessage());
         resp.put("code", "SUGGESTION_SAVE_FAILED");
         resp.put("tailor", e.result());
@@ -697,13 +729,48 @@ public class ResumeController {
     /**
      * 将 AI 定制/用户二次精修后的简历落盘为独立「岗位定制版」简历档案（可选同步生成图片简历）。
      */
+    @PostMapping("/{id}/versions/{action}")
+    public ResponseEntity<Map<String,Object>> versionAction(@PathVariable Long id, @PathVariable String action,
+                                                           @RequestBody ResumeModels.VersionAction body) {
+        try {
+            if ("fact".equals(action)) {
+                var entry = resumeTailorService.confirmAnswer(id,body);
+                return ResponseEntity.ok(Map.of("success",true,"factId",entry.id()));
+            }
+            var detail = userResumeService.changeTailored(id, action, body);
+            var out = new LinkedHashMap<String,Object>();
+            out.put("success",true);
+            out.put("detail",detail);
+            return ResponseEntity.ok(out);
+        } catch (ResumeVersionConflictException | com.zeqi.application.career.CareerModels.Conflict ex) {
+            return versionConflict(ex);
+        } catch (IllegalArgumentException | NoSuchElementException ex) {
+            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+        } catch (RuntimeException ex) {
+            log.error("保存简历版本失败 (id={})", id, ex);
+            return ResponseEntity.internalServerError().body(errorBody("简历版本未保存，请检查本机存储后重试"));
+        }
+    }
+
+    private static ResponseEntity<Map<String,Object>> versionConflict(RuntimeException ex) {
+        var out = errorBody(ex.getMessage());
+        out.put("code","TAILOR_VERSION_CONFLICT");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(out);
+    }
+
     @PostMapping({"/{id}/save-tailored", "/save-tailored"})
     public ResponseEntity<Map<String, Object>> saveTailoredResume(
             @PathVariable(value = "id", required = false) Long id,
             @RequestBody ResumeModels.SaveTailoredResumeRequest body
     ) {
         try {
-            UserResumeService.ResumeDetailResult detail = userResumeService.saveTailoredResume(id, body);
+            // 兼容旧调用方，也只写待确认区。客户端不能指定内部的覆盖策略。
+            if (body.getTailorReport()==null) body.setTailorReport(ResumeModels.ResumeTailorWorkbenchDto.builder()
+                    .sourceResumeId(id).sourceResumeUpdatedAt(id==null ? null : userResumeService.getResumeDetail(id).resume().getUpdatedAt())
+                    .targetPlatform(body.getTargetPlatform()).targetJobId(body.getTargetJobId())
+                    .targetTrackId(body.getTargetTrackId()).build());
+            body.setRejectIfExisting(body.getExpectedUpdatedAt()==null);
+            UserResumeService.ResumeDetailResult detail = userResumeService.saveJobSuggestion(id, body);
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("resume", detail.resume());
@@ -712,13 +779,14 @@ public class ResumeController {
             resp.put("summaryText", detail.summaryText());
             resp.put("sanitizeSummary", detail.sanitizeSummary());
             resp.put("warnings", detail.warnings());
-            resp.put("message", "已保存岗位定制版简历"
-                    + (detail.resume().isHasImageResume() ? "，并已生成配套 Boss 图片简历" : ""));
+            resp.put("message", "已保存候选稿，请在简历中心核对采纳");
             return ResponseEntity.ok(resp);
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (Exception e) {
             log.error("保存岗位定制版简历失败 (parentId={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("保存岗位定制版失败：" + e.getMessage()));
@@ -793,7 +861,7 @@ public class ResumeController {
     public ResponseEntity<Map<String, Object>> renameResume(
             @PathVariable Long id,
             @RequestBody(required = false) Map<String, Object> body
-    ) {
+    ) throws Exception {
         try {
             String title = body != null && body.containsKey("title") && body.get("title") != null
                     ? String.valueOf(body.get("title")) : null;
@@ -803,7 +871,14 @@ public class ResumeController {
             if (body != null && body.get("roleTags") instanceof java.util.List<?> rawTags) {
                 roleTags = rawTags.stream().filter(java.util.Objects::nonNull).map(String::valueOf).toList();
             }
-            ResumeModels.ResumeSummaryDto updated = userResumeService.updateResumeMetadata(id, title, summaryText, roleTags);
+            var at = UserResumeService.parseExpectedVersion(body==null ? null : body.get("expectedUpdatedAt"));
+            var tags = roleTags;
+            ResumeModels.ResumeSummaryDto updated = userResumeService.withClientVersion(id,at,()-> {
+                if ("TAILORED".equals(userResumeService.getResumeDetail(id).resume().getResumeKind()))
+                    return userResumeService.updateResumeContent(id, ResumeModels.UpdateResumeContentRequest.builder()
+                            .title(title).summaryText(summaryText).roleTags(tags).expectedUpdatedAt(at).build()).resume();
+                return userResumeService.updateResumeMetadata(id,title,summaryText,tags);
+            });
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("resume", updated);
@@ -822,10 +897,12 @@ public class ResumeController {
     @PostMapping(value = "/{id}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> uploadResumeImage(
             @PathVariable Long id,
-            @RequestParam("file") MultipartFile file
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required=false) java.time.LocalDateTime expectedUpdatedAt
     ) {
         try {
-            ResumeModels.ResumeSummaryDto updated = userResumeService.uploadResumeImage(id, file);
+            ResumeModels.ResumeSummaryDto updated = userResumeService.withClientVersion(id,expectedUpdatedAt,
+                    ()->userResumeService.uploadResumeImage(id,file));
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("resume", updated);
@@ -835,6 +912,8 @@ public class ResumeController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (Exception e) {
             log.error("上传简历版本图片失败 (id={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("图片简历保存失败：" + e.getMessage()));
@@ -865,9 +944,10 @@ public class ResumeController {
      * 删除指定简历版本的专属图片简历。
      */
     @DeleteMapping("/{id}/image")
-    public ResponseEntity<Map<String, Object>> deleteResumeImage(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> deleteResumeImage(@PathVariable Long id,
+            @RequestParam(required=false) java.time.LocalDateTime expectedUpdatedAt) {
         try {
-            ResumeModels.ResumeSummaryDto updated = userResumeService.deleteResumeImage(id);
+            ResumeModels.ResumeSummaryDto updated = userResumeService.withClientVersion(id,expectedUpdatedAt,()->userResumeService.deleteResumeImage(id));
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("resume", updated);
@@ -877,6 +957,8 @@ public class ResumeController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (ResumeVersionConflictException e) {
+            return versionConflict(e);
         } catch (Exception e) {
             log.error("删除简历版本图片失败 (id={})", id, e);
             return ResponseEntity.internalServerError().body(errorBody("移除图片简历失败：" + e.getMessage()));
@@ -900,6 +982,8 @@ public class ResumeController {
             resp.put("warnings", detail.warnings());
             resp.put("message", "已设置全局默认简历");
             return ResponseEntity.ok(resp);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
         }
@@ -949,9 +1033,9 @@ public class ResumeController {
      * 删除简历档案及磁盘原件（不清空用户已保存的偏好文本）。
      */
     @DeleteMapping("/{id}")
-    public ResponseEntity<Map<String, Object>> deleteResume(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> deleteResume(@PathVariable Long id, @RequestParam(required=false) java.time.LocalDateTime expectedUpdatedAt) throws Exception {
         try {
-            UserResumeService.DeleteResumeResult deleted = userResumeService.deleteResume(id);
+            UserResumeService.DeleteResumeResult deleted = userResumeService.withClientVersion(id,expectedUpdatedAt,()->userResumeService.deleteResume(id));
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("success", true);
             resp.put("deletedId", deleted.deletedId());
@@ -1003,6 +1087,11 @@ public class ResumeController {
         resp.put("sanitizeSummary", report.summary());
         resp.put("sanitizedText", report.sanitizedText());
         return ResponseEntity.ok(resp);
+    }
+
+    @ExceptionHandler(ResumeVersionConflictException.class)
+    public ResponseEntity<Map<String,Object>> handleResumeVersionConflict(ResumeVersionConflictException error) {
+        return versionConflict(error);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)

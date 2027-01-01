@@ -223,7 +223,8 @@ public class ManualBatchDeliverController {
                 parseOptionalLong(map.get("resumeId")),
                 parseOptionalLong(map.get("trackId")),
                 source,
-                parseOptionalString(map.get("imageSha256"))
+                parseOptionalString(map.get("imageSha256")),
+                Boolean.TRUE.equals(map.get("imagePredatesSuggestion"))
         );
     }
 

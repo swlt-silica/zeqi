@@ -66,14 +66,23 @@ export type ResumeSummary = {
   targetCompanyName?: string | null
   targetJobSalary?: string | null
   targetJobUrl?: string | null
-  targetJobStatusBucket?: 'PENDING' | 'DELIVERED' | 'INTERVIEW' | 'CLOSED' | 'CUSTOM' | string
+  targetJobStatusBucket?: 'PENDING' | 'DELIVERED' | 'INTERVIEW' | 'CLOSED' | 'GENERAL' | 'TRACK' | 'CUSTOM' | string
   targetJobStatusLabel?: string | null
   targetJobClosed?: boolean
   hasTailorReport?: boolean
+  hasAccepted?: boolean
+  defaultForJob?: boolean
+  hasPendingCandidate?: boolean
+  canRollback?: boolean
+  pendingCandidate?: ResumeTailorWorkbenchResult | null
+  tailorMode?: 'GENERAL' | 'TRACK' | 'JOB' | 'CUSTOM'
+  copyOfResumeId?: number | null
+  generatedOrigin?: string
   tailorStale?: boolean
   rewriteCount?: number
   createdAt?: string
   updatedAt?: string
+  manuallyEditedText?: boolean
 }
 
 export type TailorJobCandidate = {
@@ -106,11 +115,26 @@ export type TailorKeywordAlignment = {
   actionHint?: string
 }
 
+export type TailorQuestion = {
+  id: string; question: string; reason: string; sourceId?: string; experienceAnchor?: string; originalSnippet?: string; answer?: string; savedFactId?: string
+}
 export type ResumeTailorWorkbenchResult = {
+  mode?: ResumeSummary['tailorMode']
+  generationMode?: 'LOCKED' | 'FULL'
+  baseMarkdown?: string
+  customJdText?: string
+  careerRevision?: number
+  usedFactIds?: string[]
+  conflictFactIds?: string[]
+  followUpQuestions?: TailorQuestion[]
+  changeSummary?: string
+  changes?: {sourceId:string; before:string; after:string; rationale:string; evidenceIds:string[]}[]
   savedResumeId?: number | null
   sourceResumeId: number
   sourceResumeTitle: string
   sourceResumeUpdatedAt?: string | null
+  evidenceResumeId?: number | null
+  evidenceResumeUpdatedAt?: string | null
   sourceJobInputHash?: string | null
   targetPlatform: string
   targetJobId?: number | null

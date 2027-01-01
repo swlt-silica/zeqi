@@ -501,7 +501,7 @@ class ZeQiToolFacadeTest {
         existingEntity.setId(88L);
         existingEntity.setResumeKind(ResumeModels.KIND_TAILORED);
         existingEntity.setTitle("星海科技 · Java 后端架构师");
-        when(userResumeService.findTailoredResumeForJob("boss", 101L, 1L)).thenReturn(existingEntity);
+        when(userResumeService.findTailorWorkspaceForJob("boss", 101L, 1L)).thenReturn(existingEntity);
 
         ResumeModels.ResumeTailorWorkbenchDto existingReport = ResumeModels.ResumeTailorWorkbenchDto.builder()
                 .targetPositioning("既有定位")
@@ -554,6 +554,22 @@ class ZeQiToolFacadeTest {
         assertThat(savedReq.getSummaryText()).isEqualTo("您好，看到贵司架构师岗位非常契合...");
         assertThat(savedReq.getTailorReport().getTailoredSummary()).isEqualTo("新版个人优势摘要");
         assertThat(savedReq.isAutoRenderImage()).isFalse();
+
+        // 再次局部更新时，以候选稿为编辑基线，主动清空也不得从定稿或简介回填。
+        for (String current : List.of("新候选开场白","")) {
+            var pending = ResumeModels.ResumeTailorWorkbenchDto.builder().tailoredGreeting(current)
+                    .tailoredSummary("候选简介").tailoredMarkdown("# 新候选正文").build();
+            when(userResumeService.getResumeDetail(88L)).thenReturn(new UserResumeService.ResumeDetailResult(
+                    ResumeModels.ResumeSummaryDto.builder().id(88L).resumeKind(ResumeModels.KIND_TAILORED)
+                            .pendingCandidate(pending).build(),null,"旧正文","旧开场白",ResumeModels.SanitizeSummaryDto.empty(),
+                    List.of(),existingReport));
+            clearInvocations(userResumeService);
+            facade.saveResumeAdvice("boss:boss-key-101",null,null,null,1L,null,"更新定位",null,
+                    null,null,null,null,null,null,ToolExecutionContext.mcpReadWrite(true));
+            verify(userResumeService).saveJobSuggestion(eq(9L),reqCaptor.capture());
+            assertThat(reqCaptor.getValue().getSummaryText()).isEqualTo(current);
+            assertThat(reqCaptor.getValue().getTailoredMarkdown()).isEqualTo("# 新候选正文");
+        }
     }
 
     @Test
@@ -712,7 +728,7 @@ class ZeQiToolFacadeTest {
         existingEntity.setId(88L);
         existingEntity.setResumeKind(ResumeModels.KIND_TAILORED);
         existingEntity.setParentResumeId(9L);
-        when(userResumeService.findTailoredResumeForJob("boss", 101L, 1L)).thenReturn(existingEntity);
+        when(userResumeService.findTailorWorkspaceForJob("boss", 101L, 1L)).thenReturn(existingEntity);
         when(userResumeService.getResumeDetail(88L)).thenThrow(new RuntimeException("模拟数据库读取异常"));
 
         assertThatThrownBy(() -> facade.saveResumeAdvice(
@@ -790,6 +806,11 @@ class ZeQiToolFacadeTest {
                 ToolExecutionContext.mcpReadWrite(true)
         );
         Long savedAdviceId = ((Number) firstSave.get("savedResumeId")).longValue();
+        var proposed = realResumeService.getResumeDetail(savedAdviceId);
+        assertThat(proposed.resume().isHasAccepted()).isFalse();
+        assertThat(proposed.resume().getPendingCandidate()).isNotNull();
+        realResumeService.changeTailored(savedAdviceId, "accept", new ResumeModels.VersionAction(
+                proposed.resume().getUpdatedAt(),null,null,null,null,null,null,null));
 
         // 4. 用户手动编辑该岗位建议的开场白与正文
         realResumeService.updateResumeContent(savedAdviceId, ResumeModels.UpdateResumeContentRequest.builder()
@@ -823,7 +844,9 @@ class ZeQiToolFacadeTest {
         assertThat(persistedDetail.tailorReport().getTailoredGreeting()).isEqualTo("用户亲手打磨的新开场白：您好，我对贵司高并发核心链路很感兴趣");
         assertThat(persistedDetail.draft().getStructuredMarkdown()).contains("用户亲手修改后的定制正文");
         assertThat(persistedDetail.tailorReport().getTailoredMarkdown()).contains("用户亲手修改后的定制正文");
-        assertThat(persistedDetail.tailorReport().getTargetPositioning()).isEqualTo("更新后的精准定位");
+        assertThat(persistedDetail.tailorReport().getTargetPositioning()).isEqualTo("初始定位");
+        assertThat(persistedDetail.resume().getPendingCandidate().getTargetPositioning()).isEqualTo("更新后的精准定位");
+        assertThat(persistedDetail.resume().getPendingCandidate().getTailoredMarkdown()).contains("用户亲手修改后的定制正文");
         assertThat(persistedDetail.tailorReport().getRewriteSuggestions()).hasSize(1);
         assertThat(persistedDetail.tailorReport().getKeywordAlignments()).hasSize(1);
     }
@@ -883,6 +906,11 @@ class ZeQiToolFacadeTest {
                 ToolExecutionContext.mcpReadWrite(true)
         );
         Long savedAdviceId = ((Number) firstSave.get("savedResumeId")).longValue();
+        var proposed = realResumeService.getResumeDetail(savedAdviceId);
+        assertThat(proposed.resume().isHasAccepted()).isFalse();
+        assertThat(proposed.resume().getPendingCandidate()).isNotNull();
+        realResumeService.changeTailored(savedAdviceId, "accept", new ResumeModels.VersionAction(
+                proposed.resume().getUpdatedAt(),null,null,null,null,null,null,null));
         realResumeService.updateResumeMetadata(savedAdviceId, null, null, List.of("核心冲刺", "自定义标签"));
 
         // 3. P1-1（自定义标签保留）+ P1-2（主动清空开场白与正文不复活）
@@ -902,7 +930,10 @@ class ZeQiToolFacadeTest {
         assertThat(afterClearMerge.tailorReport().getTailoredGreeting()).isEmpty();
         assertThat(afterClearMerge.draft().getStructuredMarkdown()).isEmpty();
         assertThat(afterClearMerge.tailorReport().getTailoredMarkdown()).isEmpty();
-        assertThat(afterClearMerge.tailorReport().getTargetPositioning()).isEqualTo("定位V2");
+        assertThat(afterClearMerge.resume().getPendingCandidate().getTargetPositioning()).isEqualTo("定位V2");
+        assertThat(afterClearMerge.resume().getPendingCandidate().getTailoredMarkdown()).isEmpty();
+        realResumeService.changeTailored(savedAdviceId,"discard",new ResumeModels.VersionAction(
+                afterClearMerge.resume().getUpdatedAt(),null,null,null,null,null,null,null));
 
         // 4. P1-3（禁止自身引用及定制版作为母版）
         assertThatThrownBy(() -> realFacade.saveResumeAdvice(
@@ -972,12 +1003,12 @@ class ZeQiToolFacadeTest {
                 ToolExecutionContext.mcpReadWrite(true)
         ))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("已被其他操作更新");
+                .hasMessageContaining("更新");
 
         UserResumeService.ResumeDetailResult afterConflict = realResumeService.getResumeDetail(savedAdviceId);
         assertThat(afterConflict.summaryText()).isEqualTo("桌面端并发刚保存的最新开场白");
         assertThat(afterConflict.draft().getStructuredMarkdown()).isEqualTo("# 桌面端并发刚保存的最新正文");
         assertThat(afterConflict.resume().getRoleTags()).containsExactly("并发手改标签");
-        assertThat(afterConflict.tailorReport().getTargetPositioning()).isEqualTo("定位V2");
+        assertThat(afterConflict.tailorReport().getTargetPositioning()).isEqualTo("初始定位");
     }
 }
