@@ -94,7 +94,9 @@ class ResumeOptimizationTest {
         assertEquals(409,api.tailorResume(master,TailorResumeRequest.builder().jobId(20L).platform("boss")
                 .trackId(track).build()).getStatusCode().value(),"已有候选稿时旧页面缺版本必须拒绝");
         assertEquals(old,version(id));
+        assertEquals(0,env.store.db.queryForObject("SELECT count(*) FROM agent_event_log WHERE event_type='RESUME_ACCEPTED'",Integer.class));
         var a = resumes.changeTailored(id,"accept",old);
+        assertEquals(1,env.store.db.queryForObject("SELECT count(*) FROM agent_event_log WHERE event_type='RESUME_ACCEPTED'",Integer.class));
         assertEquals(id,resumes.findTailoredResumeForJob("boss",20L,track).getId());
         assertThrows(ResumeVersionConflictException.class,()->resumes.changeTailored(id,"discard",old));
         var copy = resumes.changeTailored(id,"copy",version(id));
@@ -110,11 +112,14 @@ class ResumeOptimizationTest {
             assertTrue(u.contains("已核对的手改"));
             return reply(new JSONObject().put("tailoredSummary","新版简介").put("tailoredGreeting","第二版开场白"));
         });
+        var tag=UserResumeService.deliveryRevisionTag(resumes.findTailoredResumeForJob("boss",20L,track));
         var second = engine.tailorResume(master,request);
+        assertEquals(tag,UserResumeService.deliveryRevisionTag(resumes.findTailoredResumeForJob("boss",20L,track)));
         assertEquals(id,second.getSavedResumeId());
         assertEquals("手改开场白",resumes.findTailoredResumeForJob("boss",20L,track).getSummaryText());
         assertEquals(edited.draft().getStructuredMarkdown(),resumes.getResumeDetail(id).draft().getStructuredMarkdown());
         var accepted = resumes.changeTailored(id,"accept",version(id));
+        assertNotEquals(tag,UserResumeService.deliveryRevisionTag(resumes.findTailoredResumeForJob("boss",20L,track)));
         assertTrue(accepted.resume().isImagePredatesSuggestion());
         assertEquals("第二版开场白",accepted.summaryText());
         assertEquals(409,api.versionAction(id,"rollback",old).getStatusCode().value());

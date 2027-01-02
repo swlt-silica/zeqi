@@ -156,19 +156,20 @@ public class AiConfigController {
             AiEntity savedAi = aiService.getAiConfig();
             String rawIntroduce = strOpt(body, "introduce");
             String resolvedGreeting = null;
+            ResumeResolutionService.ResolvedResumeSnapshot snap = null;
             Long resumeId = parseLongOpt(body != null ? body.get("resumeId") : null);
             Long jobId = parseLongOpt(body != null ? body.get("jobId") : null);
             Long trackId = parseLongOpt(body != null ? body.get("trackId") : null);
             BossJobDataEntity realJob = (jobId != null && bossService != null) ? bossService.getBossJobById(jobId) : null;
             if (resumeResolutionService != null) {
                 Long resumeJobId = body != null && Boolean.TRUE.equals(body.get("usePlatformDefault")) ? null : jobId;
-                var snap = resumeResolutionService.resolve(
+                snap = resumeResolutionService.resolve(
                         new ResumeResolutionService.ResumeContext(resumeId, "boss", resumeJobId, null,
                                 realJob != null ? realJob.getJobName() : null,
                                 trackId != null ? String.valueOf(trackId) : null)
                 );
                 if (rawIntroduce == null) rawIntroduce = snap.aiBackgroundIntroduce();
-                resolvedGreeting = snap.directGreetingText();
+                resolvedGreeting = ResumeResolutionService.SOURCE_JOB_TAILORED.equals(snap.source()) ? null : snap.directGreetingText();
             } else if (resumeId != null) {
                 throw new ResumeResolutionService.SelectedResumeMissingException();
             }
@@ -243,6 +244,13 @@ public class AiConfigController {
                 return ResponseEntity.badRequest().body(resp);
             }
 
+            if (resumeResolutionService!=null) {
+                var career=resumeResolutionService.greetingContext(snap,jobName+" "+jd);
+                if (career!=null) {
+                    renderedPrompt=career.attach(renderedPrompt);
+                    resp.put("careerSource",career.source());
+                }
+            }
             int maskedCount = countMaskedTokens(renderedPrompt);
             resp.put("sampleSource", sampleSource);
             resp.put("placeholderCount", placeholderCount);

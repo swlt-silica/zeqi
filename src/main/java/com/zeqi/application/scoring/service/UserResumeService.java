@@ -2541,6 +2541,9 @@ public class UserResumeService {
 
                     String newRelPath = entity.getId() + "/source." + (src.getFileExt() != null ? src.getFileExt() : "md");
                     String newImgRelPath = null;
+                    String finalFileExt = src.getFileExt();
+                    Long finalFileSize = src.getFileSize();
+                    String finalFileSha256 = entity.getFileSha256();
                     try {
                         Path dir = resolveSafePath(storageDir, String.valueOf(entity.getId()));
                         Files.createDirectories(dir);
@@ -2548,9 +2551,13 @@ public class UserResumeService {
                             Files.copy(srcFile, resolveSafePath(storageDir, newRelPath), StandardCopyOption.REPLACE_EXISTING);
                         } else {
                             String fallbackText = src.getStructuredMarkdown() != null ? src.getStructuredMarkdown() : "";
+                            byte[] fallbackBytes = fallbackText.getBytes(StandardCharsets.UTF_8);
                             Path dst = resolveSafePath(storageDir, entity.getId() + "/source.md");
-                            Files.writeString(dst, fallbackText, StandardCharsets.UTF_8);
+                            Files.write(dst, fallbackBytes);
                             newRelPath = entity.getId() + "/source.md";
+                            finalFileExt = "md";
+                            finalFileSize = (long) fallbackBytes.length;
+                            finalFileSha256 = computeSha256Bytes(fallbackBytes);
                         }
                         if (!tailored && srcImage != null && Files.isRegularFile(srcImage)) {
                             String imgExt = extractLowerExtension(srcImage.getFileName().toString());
@@ -2567,9 +2574,15 @@ public class UserResumeService {
                     patch.setId(entity.getId());
                     patch.setRelativePath(newRelPath);
                     patch.setImageRelativePath(newImgRelPath);
+                    patch.setFileExt(finalFileExt);
+                    patch.setFileSize(finalFileSize);
+                    patch.setFileSha256(finalFileSha256);
                     userResumeMapper.updateById(patch);
                     entity.setRelativePath(newRelPath);
                     entity.setImageRelativePath(newImgRelPath);
+                    entity.setFileExt(finalFileExt);
+                    entity.setFileSize(finalFileSize);
+                    entity.setFileSha256(finalFileSha256);
                     return entity;
                 }
         );
@@ -3725,7 +3738,7 @@ public class UserResumeService {
         return null;
     }
 
-    private UserResumeEntity originalMaster(UserResumeEntity row) {
+    UserResumeEntity originalMaster(UserResumeEntity row) {
         var visited = new LinkedHashSet<Long>();
         while (row != null && "AI_OPTIMIZED".equals(row.getGeneratedOrigin())) {
             if (!visited.add(row.getId()) || row.getParentResumeId()==null) return null;
@@ -3738,6 +3751,29 @@ public class UserResumeService {
         var parent = originalMaster(requireResume(id));
         if (parent==null) throw new IllegalArgumentException("没有可核对的原始母版，请先选择原始简历");
         return getResumeDetail(parent.getId());
+    }
+
+    /** 草稿和追问也会更新记录时间，投递归因只跟随已采纳正文的版本。 */
+    public static String deliveryRevisionTag(UserResumeEntity row) {
+        if (row==null || row.getId()==null) return null;
+        var payload=parseStoredPayload(row.getParsedProfileJson());
+        var at=payload!=null && payload.getMarkdownUpdatedAt()!=null ? payload.getMarkdownUpdatedAt() : row.getUpdatedAt();
+        return at==null ? null : row.getId()+"@"+at;
+    }
+
+    /** 方向探索等能力只能使用原始底稿。来源已删除时不回退到模型生成的文案。 */
+    public String contextResumeText(Long resumeId) {
+        if (resumeId==null) return "";
+        var row=userResumeMapper.selectById(resumeId);
+        if (row!=null && "TAILORED".equals(row.getResumeKind()))
+            row=row.getParentResumeId()==null ? null : userResumeMapper.selectById(row.getParentResumeId());
+        return originalText(originalMaster(row));
+    }
+
+    static String originalText(UserResumeEntity original) {
+        if (original==null) return "";
+        return com.zeqi.application.career.CareerPrivacy.resume(
+                firstNonBlank(original.getStructuredMarkdown(),original.getSanitizedText()),original.getTitle());
     }
 
     AiResumeSource readAiResumeSource(Long resumeId) {

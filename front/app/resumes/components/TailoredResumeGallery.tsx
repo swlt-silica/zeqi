@@ -305,7 +305,7 @@ export default function TailoredResumeGallery({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜公司、岗位、标题或来源原版..."
+                placeholder="搜公司、岗位、标题或来源简历..."
                 className="h-9 pl-9 text-xs rounded-xl bg-muted/40 focus-visible:bg-card"
               />
             </div>
@@ -319,7 +319,7 @@ export default function TailoredResumeGallery({
               {(
                 [
                   { key: 'status', label: '按状态' },
-                  { key: 'master', label: '按原版' },
+                  { key: 'master', label: '按来源简历' },
                   { key: 'company', label: '按公司' },
                 ] as const
               ).map((item) => (
@@ -487,6 +487,13 @@ export default function TailoredResumeGallery({
                       const parentMaster = r.parentResumeId ? masterById.get(r.parentResumeId) : null
                       const isMenuOpen = openMenuId === r.id
                       const normalizedPlat = normalizeGalleryPlatform(r)
+                      const titleKey = (r.title || r.fileName || '').replace(/[\s·\-—_()（）]/g, '').toLowerCase()
+                      const companyKey = (r.targetCompanyName || '').replace(/[\s·\-—_()（）]/g, '').toLowerCase()
+                      const jobKey = (r.targetJobTitle || '').replace(/[\s·\-—_()（）]/g, '').toLowerCase()
+                      const titleCoversTarget =
+                        (!companyKey || titleKey.includes(companyKey)) &&
+                        (!jobKey || titleKey.includes(jobKey))
+                      const showCompanyJobLine = Boolean((r.targetCompanyName || r.targetJobTitle) && !titleCoversTarget)
 
                       return (
                         <div
@@ -578,7 +585,7 @@ export default function TailoredResumeGallery({
                                           className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-40"
                                         >
                                           <Trash2 className="h-3.5 w-3.5" />
-                                          删除优化稿
+                                          删除定制稿
                                         </button>
                                       </div>
                                     )}
@@ -587,13 +594,15 @@ export default function TailoredResumeGallery({
                               </div>
                             </div>
 
-                            {/* 中段：目标公司 · 岗位 · 薪资 */}
-                            {(r.targetCompanyName || r.targetJobTitle) && (
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-violet-800 dark:text-violet-300">
-                                <span className="font-medium truncate max-w-full">
-                                  {r.targetCompanyName ? `${r.targetCompanyName} · ` : ''}
-                                  {r.targetJobTitle}
-                                </span>
+                            {/* 中段：目标公司 · 岗位 · 薪资（标题已包含公司与岗位时不重复堆砌，仅清爽呈现薪资） */}
+                            {(showCompanyJobLine || r.targetJobSalary) && (
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                                {showCompanyJobLine && (
+                                  <span className="privacy-mask font-medium text-primary truncate max-w-full">
+                                    {r.targetCompanyName ? `${r.targetCompanyName} · ` : ''}
+                                    {r.targetJobTitle}
+                                  </span>
+                                )}
                                 {r.targetJobSalary && (
                                   <span className="font-semibold text-teal-700 dark:text-teal-300 privacy-mask-strong">
                                     {r.targetJobSalary}
@@ -667,9 +676,9 @@ export default function TailoredResumeGallery({
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDeleteOne}
         tone="danger"
-        title={deleteTarget ? `删除优化稿「${deleteTarget.title || deleteTarget.fileName}」？` : ''}
+        title={deleteTarget ? `删除定制稿「${deleteTarget.title || deleteTarget.fileName}」？` : ''}
         privacyMaskTitle
-        description="永久移除该岗位的改写建议、专属开场白与定稿图，不影响来源原版母版。"
+        description="永久移除该岗位的改写建议、专属开场白与定稿图，不影响来源简历。"
         confirmLabel="确认删除"
         loading={deletingOne || busy}
         loadingLabel="删除中..."

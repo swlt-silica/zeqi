@@ -12,9 +12,11 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Sparkles,
   Star,
   Tag,
 } from 'lucide-react'
+import { useAdvisorSession } from '@/app/assistant/AdvisorSessionProvider'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -136,6 +138,7 @@ export default function CompanyLookupTab({
   const [jobsExpanded, setJobsExpanded] = useState(true)
 
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
+  const { advisorEnabled, openDrawer: openAdvisorDrawer } = useAdvisorSession()
   const researchSeqRef = useRef(0)
   const localJobsSeqRef = useRef(0)
   const variantsSeqRef = useRef(0)
@@ -677,33 +680,64 @@ export default function CompanyLookupTab({
                       : null
                   }
                   headerAction={
-                    research.error ? (
-                      <button
-                        type="button"
-                        onClick={() => void executeLookup(research.companyName, research.cityHint, research.industry)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                      >
-                        <RefreshCw className="h-3 w-3" /> 重试
-                      </button>
-                    ) : canRefresh ? (
-                      <Tooltip
-                        content={
-                          research.searchConfigured
-                            ? '仅更新该公司 14 天背调缓存，不跑全量 AI 评分，也不级联重跑同社其他岗位'
-                            : '免 Key 直采智联公开公司主页与职Q职场名片（靠谱分、作息、员工点评与面经）'
-                        }
-                      >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {advisorEnabled && research.companyName && (
                         <button
                           type="button"
-                          disabled={isRefreshingThis || research.loading}
-                          onClick={requestRefreshCompany}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2.5 py-1 text-[11px] font-medium text-foreground/85 hover:border-primary/60 hover:text-primary transition-colors disabled:opacity-50 cursor-pointer"
+                          onClick={() =>
+                            openAdvisorDrawer({
+                              label: `公司背调 · ${research.companyName}`,
+                              subtitle: [research.industry, research.cityHint].filter(Boolean).join(' · ') || undefined,
+                              companyName: research.companyName,
+                              industry: research.industry || undefined,
+                              city: research.cityHint || undefined,
+                              scopeKey: `company:${research.scopeKey}`,
+                              quickPrompts: [
+                                {
+                                  label: '结合已有背调和本地岗位，分析这家公司值不值得去',
+                                  prompt: `请查阅「${research.companyName}」已有的公司背调缓存、本地历史岗位和用户备注，客观评估这家公司是否靠谱、哪些信息已核实、哪些仍待确认。`,
+                                },
+                                {
+                                  label: '去这家公司面试前，最应该核实哪 3 个问题',
+                                  prompt: `结合「${research.companyName}」现有的背调线索与信息缺口，告诉我面试或沟通时最应该向 HR 核实的 3 个关键问题。`,
+                                },
+                              ],
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/[0.06] px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/12 transition-colors cursor-pointer"
                         >
-                          <RefreshCw className={`h-3 w-3 ${isRefreshingThis ? 'animate-spin' : ''}`} />
-                          {isRefreshingThis ? '背调中...' : refreshLabel}
+                          <Sparkles className="h-3 w-3" />
+                          <span>问参谋</span>
                         </button>
-                      </Tooltip>
-                    ) : undefined
+                      )}
+                      {research.error ? (
+                        <button
+                          type="button"
+                          onClick={() => void executeLookup(research.companyName, research.cityHint, research.industry)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          <RefreshCw className="h-3 w-3" /> 重试
+                        </button>
+                      ) : canRefresh ? (
+                        <Tooltip
+                          content={
+                            research.searchConfigured
+                              ? '仅更新该公司 14 天背调缓存，不跑全量 AI 评分，也不级联重跑同社其他岗位'
+                              : '免 Key 直采智联公开公司主页与职Q职场名片（靠谱分、作息、员工点评与面经）'
+                          }
+                        >
+                          <button
+                            type="button"
+                            disabled={isRefreshingThis || research.loading}
+                            onClick={requestRefreshCompany}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2.5 py-1 text-[11px] font-medium text-foreground/85 hover:border-primary/60 hover:text-primary transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${isRefreshingThis ? 'animate-spin' : ''}`} />
+                            {isRefreshingThis ? '背调中...' : refreshLabel}
+                          </button>
+                        </Tooltip>
+                      ) : null}
+                    </div>
                   }
                   emptyNotice={
                     research.error ? (

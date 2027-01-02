@@ -26,7 +26,7 @@ public final class AiRoutingModels {
         QUICK_ASSIST("快捷辅助与摘要", "沟通草稿、自动打招呼、探索摘要、行情样本摘要、新词提炼与央国企附件筛岗", true),
         OFFER_DECISION("谈薪与多 Offer 权衡", "谈薪策略卡与多 Offer 横向决策报告", true),
         VISION_EXTRACT("截图识图提炼", "聊天、面试与背调截图识图结构化提取", true),
-        AGENT_CHAT("智能体对话与工具规划", "v1.3.0 智能体主对话与工具规划", false),
+        AGENT_CHAT("择栖参谋对话", "择栖参谋多轮问答、工具规划与看图分析", true),
         MEMORY_CONSOLIDATE("后台记忆提炼与压缩", "v1.3.0 异步长期记忆提炼与压缩（推荐低价/免费快模型）", false);
 
         private final String displayName;

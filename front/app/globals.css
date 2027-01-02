@@ -1138,3 +1138,68 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* 左侧主导航超小窗口下采用极细悬浮滚动条，避免常规桌面视口出现厚重原生灰滑轨 */
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.sidebar-scroll:hover {
+  scrollbar-color: rgba(100, 116, 139, 0.28) transparent;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+}
+.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.3);
+}
+
+/* 原生 Popover 下拉菜单：优先使用 CSS Anchor Positioning，低版本浏览器走脚本回退定位 */
+@supports (position-area: block-end) {
+  [popover].zeqi-menu-popover {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    inset: auto;
+    margin: 0.375rem 0 0 0;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].zeqi-menu-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].zeqi-menu-popover {
+    opacity: 0;
+    transition: opacity, translate, display, overlay;
+    transition-duration: 0.14s;
+    transition-behavior: allow-discrete;
+  }
+  @supports selector(:popover-open) {
+    [popover].zeqi-menu-popover {
+      translate: 0 -0.25rem;
+    }
+    [popover].zeqi-menu-popover:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.1s;
+    }
+    @starting-style {
+      [popover].zeqi-menu-popover:popover-open {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+}

@@ -1,4 +1,6 @@
-"use client"
+'use client'
+
+import { CareerSource } from '@/app/components/CareerSource'
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
@@ -48,6 +50,7 @@ function draftFromConfirmed(facts?: ConfirmedFacts | null): FactsDraft {
 }
 
 export type AiNegotiationAdvice = {
+  careerSource?: string | null
   suggestedQuoteRange?: string
   bottomLine?: string
   alternativeTerms: string[]
@@ -517,6 +520,7 @@ export default function NegotiationCard({
 
         {aiAdvice && (
           <div className={`space-y-3 pt-1 ${privacyMode ? "privacy-mask" : ""}`}>
+            <CareerSource text={aiAdvice.careerSource}/>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.05] p-3 space-y-1">
                 <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">建议报价区间</div>

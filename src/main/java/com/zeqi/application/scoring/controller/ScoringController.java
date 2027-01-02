@@ -1661,10 +1661,19 @@ public class ScoringController {
         try {
             boolean force = body != null && Boolean.TRUE.equals(body.get("force"));
             Long trackId = body != null && body.get("trackId") instanceof Number n && n.longValue() > 0 ? n.longValue() : null;
-            InterviewPrepPackDto pack = aiDeepAnalysisService.generateInterviewPrepForJob(platform, id, force, trackId);
+            String roundType = body != null && body.get("roundType") instanceof String s ? s : null;
+            boolean hasCustomFocus = body != null && body.containsKey("customFocusNote");
+            String customFocusNote = hasCustomFocus
+                    ? (body.get("customFocusNote") instanceof String s ? s : "")
+                    : null;
+            InterviewPrepPackDto pack = aiDeepAnalysisService.generateInterviewPrepForJob(platform, id, force, trackId, roundType, customFocusNote);
+            String resolvedRound = com.zeqi.application.scoring.dto.Phase3Models.normalizeInterviewRoundType(pack != null ? pack.getRoundType() : roundType);
             resp.put("success", true);
             resp.put("interviewPrep", pack);
-            resp.put("message", "已生成专属面试攻略与 STAR 回答腹稿");
+            resp.put("roundType", resolvedRound);
+            resp.put("message", com.zeqi.application.scoring.dto.Phase3Models.INTERVIEW_ROUND_GENERAL.equals(resolvedRound)
+                    ? "已生成专属面试攻略与 STAR 回答腹稿"
+                    : "已生成「" + com.zeqi.application.scoring.dto.Phase3Models.interviewRoundLabel(resolvedRound) + "」面试攻略与 STAR 腹稿");
             return ResponseEntity.ok(resp);
         } catch (IllegalArgumentException | IllegalStateException e) {
             resp.put("success", false);

@@ -23,6 +23,8 @@ public class CareerMemoryController {
     private final AgentMemoryService memory;
     private final CareerFactSelectorService selector;
     private final CareerSnapshotService snapshots;
+    private final CareerFeedbackService feedback;
+    private final CareerTransferService transfer;
 
     @ModelAttribute
     void protect(HttpServletRequest request, HttpServletResponse response) {
@@ -36,13 +38,56 @@ public class CareerMemoryController {
 
     @GetMapping
     public Workspace workspace() {
-        return store.read(() -> new Workspace(store.revision(), CareerStore.now(), dossiers.current(), dossiers.history(),
-                store.tracks(), selector.masters(), selector.entries(), snapshots.list()));
+        return store.read(() -> {
+            var entries=selector.entries();
+            return new Workspace(store.revision(),CareerStore.now(),dossiers.current(),dossiers.history(),
+                    store.tracks(),selector.masters(),entries,snapshots.list(),feedback.health(entries),
+                    dossiers.isAiConfigured());
+        });
+    }
+
+    @PostMapping("/memory/search")
+    public Map<String,java.util.List<String>> search(@RequestBody Map<String,String> body) {
+        return Map.of("ids",feedback.search(body.get("query")));
+    }
+
+    @PostMapping("/memory/rebuild")
+    public void rebuild(@RequestParam long revision) {
+        feedback.rebuildFtsIndex(revision);
+    }
+
+    @PostMapping("/memory/{id}/review")
+    public void review(@RequestParam long revision,@PathVariable String id) {
+        memory.review(revision,id);
+    }
+
+    @PostMapping("/transfer/export")
+    public ResponseEntity<byte[]> export(@RequestParam long revision,@RequestParam String format) {
+        var data=transfer.export(revision,format);
+        return ResponseEntity.ok().header("Content-Disposition","attachment; filename=\"zeqi-career."+format+"\"")
+                .contentType(org.springframework.http.MediaType.APPLICATION_OCTET_STREAM).body(data);
+    }
+
+    @PostMapping("/transfer/import")
+    public CareerTransferService.Result importData(@RequestParam long revision,@RequestParam String format,
+            @RequestParam CareerTransferService.Mode mode,HttpServletRequest request) throws java.io.IOException {
+        if (request.getContentLengthLong()>CareerTransferService.MAX_BYTES)
+            throw new IllegalArgumentException("资料文件不能超过 1 MB");
+        return transfer.apply(revision,mode,format,request.getInputStream().readNBytes(CareerTransferService.MAX_BYTES+1));
     }
 
     @PutMapping("/dossier")
     public Dossier save(@RequestParam long revision, @RequestBody Profile profile) {
         return dossiers.save(revision, profile);
+    }
+
+    @PostMapping("/dossier/ai-draft")
+    public AiProfileDraft generateAiDraft(@RequestBody(required = false) Map<String, Object> body) {
+        Long masterId = null;
+        if (body != null && body.get("masterId") instanceof Number n && n.longValue() > 0) {
+            masterId = n.longValue();
+        }
+        return dossiers.generateAiDraft(masterId);
     }
 
     @PostMapping("/dossier/lock/{section}")
@@ -83,6 +128,11 @@ public class CareerMemoryController {
     @DeleteMapping("/memory/{id}")
     public void reject(@RequestParam long revision, @PathVariable String id) {
         memory.reject(revision, id);
+    }
+
+    @PostMapping("/memory/pending/dismiss-all")
+    public Map<String, Integer> dismissAllPending(@RequestParam long revision) {
+        return Map.of("dismissed", memory.dismissAllPending(revision));
     }
 
     @PostMapping("/extract/{masterId}")

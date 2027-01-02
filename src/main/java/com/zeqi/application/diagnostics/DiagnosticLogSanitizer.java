@@ -53,6 +53,30 @@ public class DiagnosticLogSanitizer {
     private static final Pattern SHORT_AUTH_COOKIE_TOKEN = Pattern.compile(
             "(?i)(^|[;,\\s{\"&'])(at|rt|userid|cusername)(\\s*[:=]\\s*\"?)[^\\s;,\"'&}\\]]{4,}"
     );
+    // 简历中常见 Worked at: ...、RT: 120ms、Cookie: 跨域方案、Authorization: RBAC 模型。
+    // 在资料与对话上下文中仅识别真实凭证赋值、鉴权头与密钥值，保留日志原有的宽匹配。
+    private static final Pattern CAREER_COOKIE_ASSIGNMENT = Pattern.compile(
+            "(?i)(?:^|[;,\\s{\"&'?])(?:at|rt|userid|cusername)\\s*=\\s*+[\"']?+"
+            + "(?!\\d+(?:\\.\\d+)?(?:ms|s)\\b)[^\\s;,\"'&}\\]]{4,}"
+    );
+    private static final Pattern CAREER_COOKIE_HEADER = Pattern.compile(
+            "(?i)\\b(?:Set-)?Cookie\\s*[:=]\\s*[A-Za-z0-9_.-]+\\s*=\\s*[^\\s;,\"'\\r\\n]+(?:\\s*;\\s*[A-Za-z0-9_.-]+\\s*=\\s*[^\\s;,\"'\\r\\n]*)*"
+    );
+    private static final Pattern CAREER_AUTH_HEADER = Pattern.compile(
+            "(?i)\\b(?:Proxy-)?Authorization\\s*[:=]\\s*(?:(?:Bearer|Basic|Digest|Token)\\s+[A-Za-z0-9._~+/=-]{6,}|[A-Za-z0-9._~+/=-]{16,})"
+    );
+    private static final Pattern CAREER_SHUTDOWN_HEADER = Pattern.compile(
+            "(?i)\\bX-ZeQi-Shutdown-Token\\s*[:=]\\s*[^\\s]+"
+    );
+    private static final Pattern CAREER_SECRET_KV = Pattern.compile(
+            "(?i)\\b(?:api[_-]?key|api[_-]?secret|access[_-]?token|refresh[_-]?token|secret[_-]?key|shutdown[_-]?token|setup[_-]?token|zeqi[_-]?access[_-]?password|access[_-]?password|password|passwd|smtp[_-]?pass(?:word)?|amap[_-]?key|bark[_-]?key|pushplus[_-]?token|webhook[_-]?url)\\s*[:=]\\s*(?:\"(?:[^\"\\r\\n\\\\]|\\\\.){4,}\"|'(?:[^'\\r\\n\\\\]|\\\\.){4,}'|[A-Za-z0-9._~+/:=@#$%^&*!-]{6,})"
+    );
+    private static final Pattern CAREER_WINDOWS_PATH = Pattern.compile(
+            "(?i)(?<![A-Za-z])[A-Z]:[\\\\/](?:[^\\s\"'<>，。；;：:,()（）【】\\[\\]]| (?=[^\\s\"'<>，。；;：:,()（）【】\\[\\]]*[\\\\/.]))*"
+    );
+    private static final Pattern CAREER_UNIX_USER_PATH = Pattern.compile(
+            "(?:/Users/|/home/)(?:[^\\s\"'<>，。；;：:,()（）【】\\[\\]]| (?=[^\\s\"'<>，。；;：:,()（）【】\\[\\]]*[/.]))+"
+    );
     private static final Pattern GENERIC_SECRET_KV = Pattern.compile(
             "(?i)\\b(api[_-]?key|api[_-]?secret|access[_-]?token|refresh[_-]?token|secret[_-]?key|shutdown[_-]?token|setup[_-]?token|zeqi[_-]?access[_-]?password|access[_-]?password|password|passwd|smtp[_-]?pass(?:word)?|amap[_-]?key|bark[_-]?key|pushplus[_-]?token|webhook[_-]?url)(\\s*[:=]\\s*)(?:\"(?:[^\"\\r\\n\\\\]|\\\\.)*\"?|'(?:[^'\\r\\n\\\\]|\\\\.)*'?|[^\\s,\"'}\\]]+)"
     );
@@ -134,6 +158,39 @@ public class DiagnosticLogSanitizer {
         if ("true".equalsIgnoreCase(value)) return "true";
         if ("false".equalsIgnoreCase(value)) return "false";
         return value.matches("-?[0-9]{1,3}") ? value : "";
+    }
+
+    /** 供资料导出和模型上下文按字段拒绝凭证，复用诊断管线的真实凭证与个人路径识别（避免误伤 Cookie:/Authorization: 等正常技术表述）。 */
+    public static boolean containsCredentialsOrPath(String value) {
+        if (value==null || value.isBlank()) return false;
+        return CAREER_COOKIE_HEADER.matcher(value).find() || CAREER_AUTH_HEADER.matcher(value).find()
+                || CAREER_SHUTDOWN_HEADER.matcher(value).find() || BEARER_TOKEN.matcher(value).find()
+                || WEBHOOK_URL.matcher(value).find() || KNOWN_API_KEYS.matcher(value).find()
+                || PLATFORM_COOKIE_TOKEN.matcher(value).find() || CAREER_COOKIE_ASSIGNMENT.matcher(value).find()
+                || CAREER_SECRET_KV.matcher(value).find() || WINDOWS_ABSOLUTE_PATH.matcher(value).find()
+                || MAC_USER_PATH.matcher(value).find() || LINUX_USER_PATH.matcher(value).find();
+    }
+
+    /** 精准就地替换单段文本中的真实凭证与个人本机路径，不因单个技术词整行抹杀。 */
+    public static String redactCredentialsAndPathsInline(String value) {
+        if (value == null || value.isEmpty()) return "";
+        String out = value;
+        out = CAREER_COOKIE_HEADER.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = CAREER_AUTH_HEADER.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = CAREER_SHUTDOWN_HEADER.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = BEARER_TOKEN.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = WEBHOOK_URL.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = KNOWN_API_KEYS.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = PLATFORM_COOKIE_TOKEN.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = CAREER_COOKIE_ASSIGNMENT.matcher(out).replaceAll(m -> {
+            String full = m.group(0);
+            char first = full.charAt(0);
+            return Character.isLetterOrDigit(first) ? "[已拦截敏感凭据]" : first + "[已拦截敏感凭据]";
+        });
+        out = CAREER_SECRET_KV.matcher(out).replaceAll("[已拦截敏感凭据]");
+        out = CAREER_WINDOWS_PATH.matcher(out).replaceAll("[已拦截本机路径]");
+        out = CAREER_UNIX_USER_PATH.matcher(out).replaceAll("[已拦截本机路径]");
+        return out;
     }
 
     public String sanitizeText(String raw) {

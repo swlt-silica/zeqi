@@ -261,15 +261,23 @@ class M3DecisionSystemTest {
         assertTrue(cmp.getDecisionSummary().getTradeOffBullets().stream().anyMatch(b -> b.contains("年包与时薪出现分化")));
 
         // 带模拟 AI 生成谈薪策略与多 Offer 决策报告
-        decisionService.setLlmCallerForTesting((sys, user, expectJson, timeout) -> expectJson
+        var career=mock(com.zeqi.application.career.AgentCoreContextProvider.class);
+        when(career.core(eq(1L),isNull(),anyString())).thenReturn(
+                new com.zeqi.application.career.AgentCoreContextProvider.Context("做过团队预算管理","已参考 1 条经历"));
+        ReflectionTestUtils.setField(decisionService,"careerContext",career);
+        decisionService.setLlmCallerForTesting((sys, user, expectJson, timeout) -> {
+            if (expectJson) assertTrue(user.contains("做过团队预算管理"));
+            return expectJson
                 ? new AiService.AiChatResult(
                 "{\"suggestedQuoteRange\":\"建议报价 26-27K·14薪\",\"bottomLine\":\"底线 25K 不打折\","
                         + "\"alternativeTerms\":[\"试用期100%发放\",\"签字费1万\"],"
                         + "\"riskChecklist\":[\"确认年终考核口径\"],"
                         + "\"scriptSummary\":\"感谢认可，结合市场水位希望能给到26K。\"}", "mock-llm", "chat", 10, 10, 20, 50L)
-                : new AiService.AiChatResult("### 1. 核心权衡结论\n推荐优先考虑青瓷云科。", "mock-llm", "chat", 10, 10, 20, 50L));
+                : new AiService.AiChatResult("### 1. 核心权衡结论\n推荐优先考虑青瓷云科。", "mock-llm", "chat", 10, 10, 20, 50L);
+        });
 
         AiNegotiationAdviceDto advice = decisionService.generateAiNegotiationAdvice("boss", 201L, 1L);
+        assertEquals("已参考 1 条经历",advice.getCareerSource());
         assertTrue(advice.getSuggestedQuoteRange().contains("26-27K"));
         assertEquals(2, advice.getAlternativeTerms().size());
 
@@ -569,6 +577,30 @@ class M3DecisionSystemTest {
         report.setAiIntelInputHash(changed.inputHash());
         assertTrue(intel.deleteIntelLog(newest.getId()));
         assertTrue(intel.hasUnappliedIntel("boss", key, report));
+
+        // 历史兼容性：旧版将 SOURCE_INTERVIEW_HR 展示名记为「HR 终面」，升级为「HR 面」后不得误报有新情报待重评
+        var hrJob = sampleJob(302L, "历史企业", "产品经理", "20K", "上海");
+        var intel2 = new JobIntelService(sql.getMapper(JobIntelLogMapper.class), null, null, null);
+        intel2.setAdapterRegistry(new PlatformJobAdapterRegistry(List.of(mockBossAdapter(hrJob))));
+        String hrKey = BossService.buildBossJobKey(hrJob);
+        intel2.addIntelLog("boss", hrJob.getId(), IntelUpsertRequest.builder()
+                .sourceType(M3DecisionModels.SOURCE_INTERVIEW_HR)
+                .title("HR 沟通薪资")
+                .content("确认 14 薪与双休，腾讯会议密码：4321，测评 token=secret_eval_token_88")
+                .build());
+        var hrLogs = intel2.listIntelLogs("boss", hrKey);
+        assertEquals("HR 面", hrLogs.getFirst().getSourceTypeLabel());
+        var hrCtx = intel2.buildSanitizedIntelContext("boss", hrKey);
+        assertTrue(hrCtx.promptBlock().contains("确认 14 薪与双休"));
+        assertFalse(hrCtx.promptBlock().contains("4321"), "一手情报拼入模型 Prompt 前必须清洗 4 位会议密码");
+        assertFalse(hrCtx.promptBlock().contains("secret_eval_token_88"), "一手情报拼入模型 Prompt 前必须清洗测评 token");
+        String legacyHash = hrCtx.legacyInputHash();
+        assertNotNull(legacyHash);
+        assertNotEquals(hrCtx.inputHash(), legacyHash);
+        var legacyReport = new JobEvaluationEntity();
+        legacyReport.setAiIntelInputHash(legacyHash);
+        assertFalse(intel2.hasUnappliedIntel("boss", hrKey, legacyReport),
+                "HR 来源展示名称从「HR 终面」改为「HR 面」不得触发老用户历史报告误报待重评");
     }
 
     @Test
@@ -630,6 +662,16 @@ class M3DecisionSystemTest {
         var firstIntel = intel.addIntelLog("boss", first.getId(), IntelUpsertRequest.builder().images(List.of(image)).build());
         var secondIntel = intel.addIntelLog("boss", second.getId(), IntelUpsertRequest.builder().images(List.of(image)).build());
         var saved = tracker.upsertJobTracker("boss", first.getId(), "OFFER", "终面", "周五", "保留的谈薪笔记", "保留的复盘");
+        var guard=mock(com.zeqi.application.career.CareerFeedbackService.class);
+        ReflectionTestUtils.setField(offer,"careerFeedback",guard);
+        doThrow(new com.zeqi.application.career.CareerModels.Conflict("正在维护数据")).when(guard).checkMaintenance();
+        for(boolean purge:List.of(false,true)) {
+            assertThrows(com.zeqi.application.career.CareerModels.Conflict.class,
+                    ()->offer.removeFromWorkspace("boss",first.getId(),purge));
+            assertNull(trackerMapper.selectById(saved.getId()).getRemovedAt());
+            assertEquals(1,intel.countIntelLogs("boss",firstIntel.getJobKey()));
+        }
+        doNothing().when(guard).checkMaintenance();
         try (var conn = ds.getConnection(); var stmt = conn.createStatement()) {
             stmt.execute("CREATE TRIGGER reject_intel_delete BEFORE DELETE ON job_intel_log BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
         }
@@ -706,7 +748,12 @@ class M3DecisionSystemTest {
         assertEquals(1, rejectedOnly.getRejectionSummary().getStoppedRoundCounts().get("一面（业务 / 专业面）"));
         assertEquals(2, rejectedOnly.getRejectionSummary().getRecentDigests().size());
 
+        var career=mock(com.zeqi.application.career.AgentCoreContextProvider.class);
+        when(career.core(isNull(),isNull(),anyString())).thenReturn(
+                new com.zeqi.application.career.AgentCoreContextProvider.Context("希望复核运营策略","已参考 职业档案"));
+        ReflectionTestUtils.setField(offer,"careerContext",career);
         offer.setLlmCallerForTesting((sys, user, expectJson, timeout) -> {
+            assertTrue(user.contains("希望复核运营策略"));
             assertTrue(expectJson);
             assertFalse(user.contains("13800138000"), "发往 AI 的复盘文本必须先完成本地脱敏");
             assertTrue(user.contains("漏斗转化归因方法"));
@@ -715,6 +762,7 @@ class M3DecisionSystemTest {
                     "", "mock-model", 120, 80, 200, 40L);
         });
         AiRejectionInsightDto insight = offer.generateAiRejectionInsight(null);
+        assertEquals("已参考 职业档案",insight.getCareerSource());
         assertEquals(2, insight.getSampleCount());
         assertEquals("核心瓶颈在于项目成果量化表达不足", insight.getExecutiveSummary());
         assertEquals(1, insight.getCommonPatterns().size());

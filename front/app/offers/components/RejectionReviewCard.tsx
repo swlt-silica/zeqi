@@ -1,5 +1,7 @@
 'use client'
 
+import { CareerSource } from '@/app/components/CareerSource'
+
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -51,6 +53,7 @@ export type RejectionReviewSummary = {
 }
 
 export type AiRejectionInsight = {
+  careerSource?: string | null
   sampleCount: number
   executiveSummary?: string | null
   commonPatterns: string[]
@@ -645,6 +648,7 @@ export function RejectionSummaryPanel({
                   </span>
                 )}
               </div>
+              <CareerSource text={aiInsight.careerSource}/>
               {aiInsight.executiveSummary && (
                 <p className="text-xs leading-5 text-foreground/95 font-medium privacy-mask-strong">
                   {aiInsight.executiveSummary}

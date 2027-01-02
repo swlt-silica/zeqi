@@ -178,6 +178,10 @@ class ExploreSearchAndStarTest {
     @Test
     void aiDirectionExploreSanitizesInputAndParsesStructuredDirectionCards() {
         ExploreAiAdvisorService advisor = new ExploreAiAdvisorService(null, null);
+        var career=mock(com.zeqi.application.career.AgentCoreContextProvider.class);
+        when(career.core(any(),any(),anyString())).thenReturn(
+                new com.zeqi.application.career.AgentCoreContextProvider.Context("实际参加过内容运营","已参考 1 条经历"));
+        org.springframework.test.util.ReflectionTestUtils.setField(advisor,"careerContext",career);
         AtomicReference<String> capturedPrompt = new AtomicReference<>();
         advisor.setLlmCallerForTesting((sys, user, expectJson, timeout) -> {
             capturedPrompt.set(user);
@@ -206,6 +210,8 @@ class ExploreSearchAndStarTest {
                 .includeResume(false)
                 .build());
 
+        assertEquals("已参考 1 条经历",resp.getCareerSource());
+        assertTrue(capturedPrompt.get().contains("实际参加过内容运营"));
         assertFalse(capturedPrompt.get().contains("13812345678"), "发往大模型前必须脱敏手机号");
         assertFalse(capturedPrompt.get().contains("test@example.com"), "发往大模型前必须脱敏邮箱");
         assertEquals(1, resp.getDirections().size());
@@ -445,7 +451,7 @@ class ExploreSearchAndStarTest {
         when(resolutionService.resolve(any(ResumeResolutionService.ResumeContext.class))).thenReturn(
                 new ResumeResolutionService.ResolvedResumeSnapshot(
                         22L, "产品运营母版", ResumeResolutionService.SOURCE_TRACK_BOUND,
-                        "拥有3年社区内容策划与活动复盘经验", null, null, 2L, null, null, List.of()
+                        "拥有3年社区内容策划与活动复盘经验\nCookie: demo=private-test-value\n/home/example/profile", null, null, 2L, null, null, List.of()
                 )
         );
         advisor.setResumeResolutionServiceForTesting(resolutionService);
@@ -483,6 +489,7 @@ class ExploreSearchAndStarTest {
 
         assertTrue(resp.isResumeIncluded());
         assertTrue(capturedPrompt.get().contains("社区内容策划与活动复盘经验"));
+        assertFalse(capturedPrompt.get().contains("private-test-value") || capturedPrompt.get().contains("/home/example"));
         ArgumentCaptor<ResumeResolutionService.ResumeContext> ctxCaptor =
                 ArgumentCaptor.forClass(ResumeResolutionService.ResumeContext.class);
         verify(resolutionService).resolve(ctxCaptor.capture());

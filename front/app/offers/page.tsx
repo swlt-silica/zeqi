@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { usePrivacy } from '@/app/components/PrivacyProvider'
 import { useAiActionConfirm } from '@/app/components/useAiActionConfirm'
+import { useAdvisorSession } from '@/app/assistant/AdvisorSessionProvider'
 import { dismissJobFeedbackPrompt, emitJobFeedbackPrompt } from '@/app/components/FeedbackReasonToast'
 import { FloatingTabBar, FloatingTopBar, floatingTabButtonClass } from '@/app/components/FloatingTopBar'
 import PlatformBrandLogo from '@/app/components/PlatformBrandLogo'
@@ -29,6 +30,11 @@ import {
 } from '@/lib/analysis-tasks'
 import { createSSEWithBackoff } from '@/lib/sse'
 import { getPlatformDescriptor, type PlatformId } from '@/lib/platforms'
+import {
+  buildInterviewPrepDeepLink,
+  getInterviewRoundMeta,
+  inferInterviewRoundType,
+} from '@/lib/interview-rounds'
 import { OFFERS_BADGE_REFRESH_EVENT, notifyOffersBadgeRefresh, type CommAutoSyncConfig } from '@/lib/offers-badge'
 import CommAutoSyncPopover from './components/CommAutoSyncPopover'
 import CommReplyAdvisorModal, { type CommReplySnapshotRef } from './components/CommReplyAdvisorModal'
@@ -79,6 +85,7 @@ import {
   Lock,
   MessageSquare,
   MessageSquarePlus,
+  Mic,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -454,6 +461,7 @@ function comparisonKey(refs: OfferRef[], mode: FocusMode) {
 function OffersWorkbenchInner() {
   const { privacyMode } = usePrivacy()
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
+  const { advisorEnabled, openDrawer: openAdvisorDrawer } = useAdvisorSession()
   const searchParams = useSearchParams()
 
   const initialUrlTab = searchParams.get('tab')
@@ -615,7 +623,7 @@ function OffersWorkbenchInner() {
         icon: <MessageSquarePlus className="h-3.5 w-3.5" />,
         title: '聊出新信息？填回来触发增量重评',
         description:
-          '把跟 HR 或面试官问到的真实薪资、加班与团队情况填到这里，系统会自动重算匹配分、点亮原本「未知」的维度，还能算清有效时薪。',
+          '把跟 HR 或面试官问到的真实薪资、加班与团队情况填到这里（也可点右上角「问参谋」直接粘贴 HR 聊天截图自动提炼、经你确认后入档），就能重算匹配分、点亮原本「未知」的维度，还能算清有效时薪。',
         paddingX: 8,
         paddingY: 6,
         cutoutTitle: '点击进入下一步',
@@ -2796,6 +2804,115 @@ function OffersWorkbenchInner() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+                          {advisorEnabled && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const stage = (selectedItem.stage || '').toUpperCase()
+                                const targetTitle = `${selectedItem.companyName || ''} · ${selectedItem.jobName || ''}`.replace(/^ · | · $/g, '') || '该跟进岗位'
+                                const isInterview = stage === 'INTERVIEW_SCHEDULED' || stage === 'INTERVIEWING'
+                                const isOffer = stage === 'OFFER'
+                                const isRejected = stage === 'REJECTED'
+                                const roundHint = selectedItem.interviewRound?.trim()
+                                const inferredRound = inferInterviewRoundType(roundHint)
+                                const roundLabelForPrompt = inferredRound
+                                  ? getInterviewRoundMeta(inferredRound).label
+                                  : roundHint || ''
+                                const roundShortLabel = inferredRound
+                                  ? getInterviewRoundMeta(inferredRound).shortLabel
+                                  : ''
+                                const roundPrefix = roundLabelForPrompt ? `这场「${roundLabelForPrompt}」` : '这场面试'
+                                const reverseTarget =
+                                  inferredRound === 'HR'
+                                    ? 'HR'
+                                    : inferredRound
+                                      ? '本轮面试官'
+                                      : '面试官或 HR'
+                                const quickPrompts = isInterview
+                                  ? [
+                                      {
+                                        label: roundShortLabel ? `准备「${roundShortLabel}」核心追问` : '帮我准备这场面试的核心追问',
+                                        prompt: `请结合我的真实简历经历、已确认事实与「${targetTitle}」的岗位要求，按${roundPrefix}面试官的考察视角，帮我准备最可能考察的核心问题与追问思路。`,
+                                        sceneHint: 'INTERVIEW_PREP',
+                                      },
+                                      {
+                                        label: inferredRound === 'HR' ? '梳理面试时值得向 HR 核实的问题' : '梳理本轮值得向面试官核实的问题',
+                                        prompt: `结合「${targetTitle}」已有岗位信息、前序一手情报与未知维度，按${roundPrefix}场景给我列出 4 个最值得反问${reverseTarget}的实际问题。`,
+                                        sceneHint: 'INTERVIEW_PREP',
+                                      },
+                                      {
+                                        label: '粘贴 HR 聊天截图，核对面试与岗位细节',
+                                        prompt: `请结合「${targetTitle}」的当前进展，帮我分析接下来与 HR 沟通需要注意哪些关键确认点。`,
+                                      },
+                                    ]
+                                  : isOffer
+                                    ? [
+                                        {
+                                          label: '拆解这份 Offer 的薪资结构与潜在条款坑',
+                                          prompt: `请结合「${targetTitle}」的已有谈薪/情报信息，帮我逐项核对底薪、试用期打折、年终奖、五险一金与加班制度中需要书面确认的细节。`,
+                                        },
+                                        {
+                                          label: '给我一套务实的谈薪沟通话术',
+                                          prompt: `结合我的真实履历和「${targetTitle}」的市场薪资与现状，帮我起草一套礼貌、务实、不冒进的谈薪沟通思路与话术。`,
+                                        },
+                                      ]
+                                    : isRejected
+                                      ? [
+                                          {
+                                            label: '结合我的投递与复盘记录，分析未通过原因',
+                                            prompt: `请结合我的四阶段求职进展与「${targetTitle}」的复盘记录，帮我客观区分企业反馈与筛选原因，并给出最优先的 2 条改进建议。`,
+                                            sceneHint: 'REVIEW_PROGRESS',
+                                          },
+                                          {
+                                            label: '帮我检查简历表达并准备下一轮机会',
+                                            prompt: `结合「${targetTitle}」未通过的经历，帮我只读诊断我的简历还有哪些真实优势没有表达充分（暂不直接改写草稿）。`,
+                                          },
+                                        ]
+                                      : [
+                                          {
+                                            label: '分析下一步如何高效跟进或回复 HR',
+                                            prompt: `请结合「${targetTitle}」的当前沟通进展，帮我判断是否值得继续投入，以及下一步如何自然跟进 HR。`,
+                                          },
+                                          {
+                                            label: '帮我针对这个岗位精修简历',
+                                            prompt: `请针对「${targetTitle}」结合我的真实经历生成一份岗位定制简历草稿。`,
+                                            sceneHint: 'TAILOR_RESUME',
+                                          },
+                                        ]
+                                openAdvisorDrawer({
+                                  label: targetTitle,
+                                  subtitle: [selectedItem.platformLabel, selectedItem.listedSalary, trackerStageLabel(selectedItem.stage, selectedItem.platform)].filter(Boolean).join(' · ') || undefined,
+                                  platform: selectedItem.platform,
+                                  jobId: selectedItem.jobId ?? undefined,
+                                  trackId: selectedItem.trackId ?? undefined,
+                                  companyName: selectedItem.companyName || undefined,
+                                  scopeKey: selectedItem.jobId != null
+                                    ? `job:${selectedItem.platform}:${selectedItem.jobId}`
+                                    : `tracker:${selectedItem.platform}:${selectedItem.jobKey}`,
+                                  quickPrompts,
+                                })
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-primary/35 bg-primary/[0.06] px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/12 transition-colors cursor-pointer"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              <span>问参谋</span>
+                            </button>
+                          )}
+                          {selectedItem.jobId != null &&
+                            (selectedItem.stage === 'INTERVIEW_SCHEDULED' || selectedItem.stage === 'INTERVIEWING') && (
+                              <Link
+                                href={buildInterviewPrepDeepLink({
+                                  basePath: getPlatformDescriptor(selectedItem.platform).routePath,
+                                  jobId: selectedItem.jobId,
+                                  trackId: selectedItem.trackId,
+                                  interviewRound: selectedItem.interviewRound,
+                                })}
+                                className="inline-flex items-center gap-1 rounded-lg border border-primary/35 bg-primary/[0.06] px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/12 transition-colors"
+                              >
+                                <Mic className="h-3 w-3" />
+                                <span>面试攻略</span>
+                              </Link>
+                            )}
                           {selectedItem.jobId != null ? (
                             <Link
                               href={`${getPlatformDescriptor(selectedItem.platform).routePath}?tab=jobs&jobId=${selectedItem.jobId}${selectedItem.trackId != null && selectedItem.trackId > 0 ? `&trackId=${selectedItem.trackId}` : ''}`}

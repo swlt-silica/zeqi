@@ -1,5 +1,10 @@
 package com.zeqi.application.scoring.service;
 
+import com.zeqi.application.career.AgentCoreContextProvider;
+import com.zeqi.application.career.AgentCoreContextProvider.Context;
+import com.zeqi.application.career.CareerFeedbackService;
+import com.zeqi.application.career.CareerFeedbackService.Event;
+
 import com.zeqi.application.scoring.dto.ExploreSearchModels.*;
 import com.zeqi.application.scoring.dto.ResumeModels;
 import com.zeqi.application.ai.AiRoutingModels.AiScene;
@@ -100,6 +105,12 @@ public class ExploreAiAdvisorService {
             """;
 
     private final ConfigService configService;
+
+    @org.springframework.context.annotation.Lazy
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentCoreContextProvider careerContext;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private CareerFeedbackService careerFeedback;
     private volatile LlmCaller llmCaller;
     private volatile boolean customCallerInjected;
 
@@ -183,14 +194,16 @@ public class ExploreAiAdvisorService {
         }
         userPrompt.append("请输出 3 到 5 个最靠谱、可直接在招聘平台搜索验证的具体岗位方向，严格按 JSON Schema 返回。");
 
-        AiService.AiChatResult raw = invokeJsonWithRepair(DIRECTION_SYSTEM_PROMPT, userPrompt.toString());
+        var career = careerContext==null ? Context.EMPTY : careerContext.core(req.getTrackId(),null,sanitizedDesc);
+        AiService.AiChatResult raw = invokeJsonWithRepair(DIRECTION_SYSTEM_PROMPT, career.attach(userPrompt.toString()));
         JSONObject root = parseJsonObject(raw.content());
         List<DirectionCardDto> cards = parseDirectionCards(root.optJSONArray("directions"), sanitizedCity);
         if (cards.isEmpty()) {
             throw new IllegalStateException("AI 未能返回有效的方向建议，请补充几句你的专业、技能或偏好后重试");
         }
 
-        return DirectionExploreResponse.builder()
+        if (careerFeedback!=null) careerFeedback.activity(Event.DIRECTION_EXPLORE,null,null,req.getTrackId());
+        return DirectionExploreResponse.builder().careerSource(career.source())
                 .overallSummary(cleanText(root.optString("overallSummary", ""), 400))
                 .directions(cards)
                 .resumeIncluded(!resumeSnippet.isEmpty())
@@ -363,17 +376,10 @@ public class ExploreAiAdvisorService {
                 );
                 ResumeResolutionService.ResolvedResumeSnapshot snapshot = resumeResolutionService.resolve(ctx);
                 if (snapshot != null) {
+                    if (snapshot.resumeId()!=null && userResumeService!=null)
+                        return truncate(userResumeService.contextResumeText(snapshot.resumeId()),MAX_RESUME_SNIPPET_CHARS);
                     if (isNonBlank(snapshot.sanitizedResumeText())) {
-                        return truncate(ResumeSanitizer.sanitizeForExternalAi(snapshot.sanitizedResumeText()), MAX_RESUME_SNIPPET_CHARS);
-                    }
-                    if (snapshot.resumeId() != null && snapshot.resumeId() > 0 && userResumeService != null) {
-                        UserResumeService.ResumeDetailResult detail = userResumeService.getResumeDetail(snapshot.resumeId());
-                        if (detail != null) {
-                            String text = isNonBlank(detail.sanitizedText()) ? detail.sanitizedText() : detail.summaryText();
-                            if (isNonBlank(text)) {
-                                return truncate(ResumeSanitizer.sanitizeForExternalAi(text), MAX_RESUME_SNIPPET_CHARS);
-                            }
-                        }
+                        return truncate(com.zeqi.application.career.CareerPrivacy.resume(snapshot.sanitizedResumeText(),null), MAX_RESUME_SNIPPET_CHARS);
                     }
                 }
                 return "";
@@ -402,13 +408,7 @@ public class ExploreAiAdvisorService {
                     }
                 }
                 if (targetId != null && targetId > 0) {
-                    UserResumeService.ResumeDetailResult detail = userResumeService.getResumeDetail(targetId);
-                    if (detail != null) {
-                        String text = isNonBlank(detail.sanitizedText()) ? detail.sanitizedText() : detail.summaryText();
-                        if (isNonBlank(text)) {
-                            return truncate(ResumeSanitizer.sanitizeForExternalAi(text), MAX_RESUME_SNIPPET_CHARS);
-                        }
-                    }
+                    return truncate(userResumeService.contextResumeText(targetId),MAX_RESUME_SNIPPET_CHARS);
                 }
             } catch (Exception e) {
                 log.debug("读取脱敏简历摘要失败，回退偏好简历正文: {}", e.getMessage());
@@ -418,7 +418,7 @@ public class ExploreAiAdvisorService {
             try {
                 var profile = preferenceProfileService.getOrCreateActiveProfile();
                 if (profile != null && isNonBlank(profile.getResumeText())) {
-                    return truncate(ResumeSanitizer.sanitizeForExternalAi(profile.getResumeText()), MAX_RESUME_SNIPPET_CHARS);
+                    return truncate(com.zeqi.application.career.CareerPrivacy.resume(profile.getResumeText(),null), MAX_RESUME_SNIPPET_CHARS);
                 }
             } catch (Exception ignored) {}
         }

@@ -8,6 +8,7 @@ import {
   ArrowUpCircle,
   ArrowUpRight,
   Bell,
+  BookUser,
   Check,
   ChevronDown,
   ChevronRight,
@@ -15,7 +16,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  BookUser,
   Globe,
   LayoutDashboard,
   ListChecks,
@@ -27,6 +27,7 @@ import {
   Scale,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   TrendingUp,
 } from 'lucide-react'
@@ -57,6 +58,7 @@ import { createSSEWithBackoff } from '@/lib/sse'
 import { useQueueCenter } from './SingleDeliverProvider'
 import { OFFERS_BADGE_REFRESH_EVENT, type OffersBadgeSummary } from '@/lib/offers-badge'
 import { STARS_CHANGED_EVENT } from '@/lib/explore-search'
+import { AGENT_ENABLED_CHANGED_EVENT } from '@/lib/agent-events'
 import {
   PLATFORM_VISIBILITY_CHANGED_EVENT,
   normalizePlatformId,
@@ -160,10 +162,62 @@ export default function Sidebar({
   const [offersBadge, setOffersBadge] = useState<OffersBadgeSummary | null>(null)
   // 全站跨平台星标关注数量（通过事件实时同步，0 额外轮询）
   const [starredCount, setStarredCount] = useState<number>(0)
+  // 择栖参谋导航入口显隐（默认开启；在「设置 → AI 策略」关闭总开关后即时隐藏，保持侧栏极简）
+  const [advisorEnabled, setAdvisorEnabled] = useState<boolean>(true)
+  useEffect(() => {
+    let cancelled = false
+    const loadAdvisorState = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/agent/workbench`, { cache: 'no-store' })
+        if (!res.ok) return
+        const data = await res.json().catch(() => ({}))
+        if (!cancelled && typeof data.agentEnabled === 'boolean') {
+          setAdvisorEnabled(data.agentEnabled)
+        }
+      } catch {
+        // 启动期静默保留默认开启态
+      }
+    }
+    void loadAdvisorState()
+    const onChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<boolean>
+      if (typeof custom.detail === 'boolean') {
+        setAdvisorEnabled(custom.detail)
+      }
+    }
+    window.addEventListener(AGENT_ENABLED_CHANGED_EVENT, onChanged)
+    return () => {
+      cancelled = true
+      window.removeEventListener(AGENT_ENABLED_CHANGED_EVENT, onChanged)
+    }
+  }, [])
   // 招聘平台侧栏显隐状态（默认 7 平台全显，用户可将不常用平台收纳至「已隐藏平台」折叠分组）
   const [hiddenPlatforms, setHiddenPlatforms] = useState<string[]>([])
   const [hiddenGroupExpanded, setHiddenGroupExpanded] = useState(false)
+  const [platformsCollapsed, setPlatformsCollapsed] = useState(false)
   const [togglingPlatformCode, setTogglingPlatformCode] = useState<string | null>(null)
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem('zeqi_sidebar_platforms_collapsed') === '1') {
+        setPlatformsCollapsed(true)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+
+  const togglePlatformsCollapsed = useCallback(() => {
+    setPlatformsCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('zeqi_sidebar_platforms_collapsed', next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }, [])
   const fetchHiddenPlatforms = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/api/scoring/platforms/visibility`, { cache: 'no-store' })
@@ -583,14 +637,6 @@ export default function Sidebar({
       indicatorColor: 'bg-primary',
     },
     {
-      href: '/assistant',
-      label: '职业档案',
-      icon: BookUser,
-      activeStyle: 'bg-primary/10 text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]',
-      iconColor: 'text-muted-foreground group-hover:text-foreground',
-      indicatorColor: 'bg-primary',
-    },
-    {
       href: '/notifications',
       label: '消息推送',
       icon: Bell,
@@ -618,6 +664,7 @@ export default function Sidebar({
       : { dot: 'bg-slate-400', label: '连线' }
 
   const isHomeActive = pathname === '/'
+  const isAdvisorActive = pathname === '/assistant' || pathname.startsWith('/assistant/')
   const isMarketActive = pathname === '/market' || pathname.startsWith('/market/')
   const isExploreActive = pathname === '/explore' || pathname.startsWith('/explore/')
   const isOffersActive = pathname === '/offers' || pathname.startsWith('/offers/')
@@ -631,7 +678,7 @@ export default function Sidebar({
       {/* 1. 极简品牌头 + GitHub 源码入口 + 在线状态胶囊 + 一键折叠 */}
       <div
         className={`shrink-0 border-b border-slate-200/75 dark:border-white/10 ${
-          collapsed ? 'flex flex-col items-center gap-2 px-2 py-3.5' : 'px-3.5 py-3.5'
+          collapsed ? 'flex flex-col items-center gap-2 px-2 py-2.5' : 'px-3.5 py-2.5'
         }`}
       >
         {collapsed ? (
@@ -801,15 +848,15 @@ export default function Sidebar({
           </div>
         )}
 
-        <nav className="relative z-10 h-full overflow-y-auto">
-          <div className={`relative ${collapsed ? 'px-2 py-2.5' : 'px-3 pt-2.5 pb-6'}`}>
+        <nav className="sidebar-scroll relative z-10 h-full overflow-y-auto">
+          <div className={`relative ${collapsed ? 'px-2 py-2' : 'px-3 py-2'}`}>
             {!collapsed && (
               <>
                 <div aria-hidden="true" className="celadon-only sidebar-nav-backdrop" />
                 <div aria-hidden="true" className="whale-only sidebar-whale-backdrop" />
               </>
             )}
-            <div className="relative z-10 space-y-2.5">
+            <div className="relative z-10 space-y-2">
         {/* 总览主页、市场行情（查）与面试 Offer 决策（研） */}
         <div className="space-y-0.5">
           <Tooltip content={collapsed ? '总览主页' : undefined} side="right" asBlock>
@@ -818,7 +865,7 @@ export default function Sidebar({
               prefetch={false}
               aria-label={collapsed ? '总览主页' : undefined}
               className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-2'
+                collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
               } ${
                 isHomeActive
                   ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
@@ -837,13 +884,65 @@ export default function Sidebar({
             </Link>
           </Tooltip>
 
+          {advisorEnabled ? (
+            <Tooltip content={collapsed ? '择栖参谋（挑岗、改简历、挖经历与面试准备）' : undefined} side="right" asBlock>
+              <Link
+                href="/assistant"
+                prefetch={false}
+                aria-label={collapsed ? '择栖参谋' : undefined}
+                className={`group relative flex items-center rounded-xl transition-all duration-150 ${
+                  collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
+                } ${
+                  isAdvisorActive
+                    ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/90 dark:hover:bg-white/[0.06] font-medium'
+                }`}
+              >
+                {isAdvisorActive && !collapsed && (
+                  <span className="celadon-nav-bar absolute left-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-r-full bg-primary" />
+                )}
+                <Sparkles
+                  className={`h-[18px] w-[18px] shrink-0 transition-transform group-hover:scale-105 ${
+                    isAdvisorActive ? 'text-primary' : 'text-primary/80 group-hover:text-primary'
+                  }`}
+                />
+                {!collapsed && <span className="truncate text-[13.5px]">择栖参谋</span>}
+              </Link>
+            </Tooltip>
+          ) : (
+            <Tooltip content={collapsed ? '职业资料（本机职业画像、补充经历与求职偏好）' : undefined} side="right" asBlock>
+              <Link
+                href="/assistant?view=profile"
+                prefetch={false}
+                aria-label={collapsed ? '职业资料' : undefined}
+                className={`group relative flex items-center rounded-xl transition-all duration-150 ${
+                  collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
+                } ${
+                  isAdvisorActive
+                    ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/90 dark:hover:bg-white/[0.06] font-medium'
+                }`}
+              >
+                {isAdvisorActive && !collapsed && (
+                  <span className="celadon-nav-bar absolute left-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-r-full bg-primary" />
+                )}
+                <BookUser
+                  className={`h-[18px] w-[18px] shrink-0 transition-transform group-hover:scale-105 ${
+                    isAdvisorActive ? 'text-primary' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                />
+                {!collapsed && <span className="truncate text-[13.5px]">职业资料</span>}
+              </Link>
+            </Tooltip>
+          )}
+
           <Tooltip content={collapsed ? '市场行情（跨平台聚合大盘）' : undefined} side="right" asBlock>
             <Link
               href="/market"
               prefetch={false}
               aria-label={collapsed ? '市场行情' : undefined}
               className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-2'
+                collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
               } ${
                 isMarketActive
                   ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
@@ -876,7 +975,7 @@ export default function Sidebar({
               prefetch={false}
               aria-label={collapsed ? '探索寻岗' : undefined}
               className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-2'
+                collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
               } ${
                 isExploreActive
                   ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
@@ -919,7 +1018,7 @@ export default function Sidebar({
                   prefetch={false}
                   aria-label={collapsed ? badgeTip : undefined}
                   className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                    collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-2'
+                    collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
                   } ${
                     isOffersActive
                       ? 'bg-primary/10 text-primary font-semibold shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
@@ -964,17 +1063,52 @@ export default function Sidebar({
           })()}
         </div>
 
-        {/* 招聘平台分组 */}
+        {/* 招聘平台分组（支持一键折叠收起，方便后续接入更多平台时保持侧栏清爽） */}
         <div className="space-y-0.5">
-          {!collapsed ? (
-            <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
-              招聘平台
-            </div>
-          ) : (
+          {!collapsed ? (() => {
+            const activePlatformItem = platformItems.find(
+              (it) => pathname === it.href || pathname.startsWith(it.href + '/')
+            )
+            return (
+              <button
+                type="button"
+                aria-expanded={!platformsCollapsed}
+                onClick={togglePlatformsCollapsed}
+                className="group/sec flex w-full items-center justify-between rounded-lg px-3 py-1 text-[11px] font-semibold tracking-wider text-slate-400 transition-colors hover:bg-slate-100/80 hover:text-slate-600 dark:text-slate-500 dark:hover:bg-white/[0.05] dark:hover:text-slate-300 cursor-pointer"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span>招聘平台</span>
+                  <span className="font-normal tabular-nums opacity-75">
+                    {effectiveVisiblePlatformItems.length}
+                  </span>
+                  {platformsCollapsed && activePlatforms.size > 0 && (
+                    <span
+                      role="status"
+                      aria-label={`${activePlatforms.size} 个平台正在运行`}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-1.5 py-0 text-[10px] font-medium tracking-normal text-primary"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
+                      运行中
+                    </span>
+                  )}
+                  {platformsCollapsed && activePlatforms.size === 0 && activePlatformItem && (
+                    <span className="truncate rounded-full bg-primary/10 px-1.5 py-0 text-[10px] font-medium tracking-normal text-primary">
+                      {activePlatformItem.label}
+                    </span>
+                  )}
+                </span>
+                {platformsCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70 transition-opacity group-hover/sec:opacity-100" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70 transition-opacity group-hover/sec:opacity-100" />
+                )}
+              </button>
+            )
+          })() : (
             <div className="mx-auto my-1 h-px w-6 bg-slate-200/80 dark:bg-white/10" />
           )}
 
-          {effectiveVisiblePlatformItems.map((item) => {
+          {(collapsed || !platformsCollapsed) && effectiveVisiblePlatformItems.map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
             const loginRequired = item.requiresLogin !== false
             const login = loginMap[item.code]
@@ -1018,7 +1152,7 @@ export default function Sidebar({
                     prefetch={false}
                     aria-label={collapsed ? statusTip : undefined}
                     className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                      collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-[7px]'
+                      collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[5.5px]'
                     } ${
                       isActive
                         ? `${item.activeStyle} font-semibold`
@@ -1104,7 +1238,7 @@ export default function Sidebar({
             )
           })}
 
-          {!collapsed && hiddenPlatformItems.length > 0 && (
+          {!collapsed && !platformsCollapsed && hiddenPlatformItems.length > 0 && (
             <div className="pt-1">
               <button
                 type="button"
@@ -1174,7 +1308,7 @@ export default function Sidebar({
         {/* 个人与设置分组 */}
         <div className="space-y-0.5">
           {!collapsed ? (
-            <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
+            <div className="px-3 pb-0.5 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
               个人与设置
             </div>
           ) : (
@@ -1194,7 +1328,7 @@ export default function Sidebar({
                   prefetch={false}
                   aria-label={collapsed ? item.label : undefined}
                   className={`group relative flex items-center rounded-xl transition-all duration-150 ${
-                    collapsed ? 'justify-center h-10 w-full' : 'gap-2.5 px-3 py-2'
+                    collapsed ? 'justify-center h-9 w-full' : 'gap-2.5 px-3 py-[6px]'
                   } ${
                     isActive
                       ? `${item.activeStyle} font-semibold`

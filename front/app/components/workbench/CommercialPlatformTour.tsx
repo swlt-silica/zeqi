@@ -47,7 +47,7 @@ export default function CommercialPlatformTour({
         icon: <Briefcase className="h-3.5 w-3.5" />,
         title: '按求职方向独立打分与分流',
         description:
-          '支持同时推进多个求职方向，点胶囊即可切换独立大盘与推荐清单，各用各的绑定简历与偏好权重、互不串味。',
+          '支持同时推进多个求职方向，点胶囊即可切换独立大盘与推荐清单，各用各的绑定简历与偏好权重、互不串味；点任意岗位进详情还可原位「问参谋」（或按 Alt+K）查风险、改简历与记情报。',
         paddingX: 6,
         paddingY: 4,
         cutoutTitle: '点击进入下一步',

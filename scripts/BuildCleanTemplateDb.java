@@ -100,6 +100,7 @@ public class BuildCleanTemplateDb {
 
     private static int sanitize(Path snapshot) throws Exception {
         String url = "jdbc:sqlite:" + snapshot.toString().replace('\\', '/');
+        int clearedTables = 0;
         try (Connection conn = DriverManager.getConnection(url);
              Statement stmt = conn.createStatement()) {
             try (ResultSet rs = stmt.executeQuery("PRAGMA journal_mode = DELETE")) {
@@ -110,13 +111,13 @@ public class BuildCleanTemplateDb {
 
             List<String> tables = new ArrayList<>();
             try (ResultSet rs = stmt.executeQuery(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")) {
+                    // 通过虚拟表删除内容。FTS5 的影子表由 SQLite 管理，直接清空会破坏索引结构。
+                    "SELECT name FROM pragma_table_list WHERE schema='main' AND type IN ('table','virtual') AND name NOT GLOB 'sqlite_*' ORDER BY name")) {
                 while (rs.next()) {
                     tables.add(rs.getString(1));
                 }
             }
 
-            int clearedTables = 0;
             for (String table : tables) {
                 if (PRESERVED_DICTIONARY_TABLES.contains(table)) {
                     continue;
@@ -151,7 +152,17 @@ public class BuildCleanTemplateDb {
                 }
             }
 
+            if (tables.contains("agent_memory_fts")) {
+                stmt.executeUpdate("INSERT INTO agent_memory_fts(agent_memory_fts) VALUES('rebuild')");
+                stmt.executeUpdate("INSERT INTO agent_memory_fts(agent_memory_fts) VALUES('integrity-check')");
+            }
+        }
+        // sqlite-jdbc 3.45.1 的 FTS5 检查会持有内部语句，关闭原连接后再压缩。
+        try (Connection conn = DriverManager.getConnection(url); Statement stmt = conn.createStatement()) {
             stmt.execute("VACUUM");
+            try (ResultSet rs = stmt.executeQuery("PRAGMA integrity_check")) {
+                if (!rs.next() || !"ok".equals(rs.getString(1))) throw new IllegalStateException("模板完整性校验失败");
+            }
             return clearedTables;
         }
     }

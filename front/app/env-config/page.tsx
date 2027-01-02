@@ -1,5 +1,7 @@
 'use client'
 
+import { CareerSource } from '@/app/components/CareerSource'
+
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import {
@@ -26,6 +28,7 @@ import { InfoTip } from '@/components/ui/tooltip'
 import { FloatingTabBar, FloatingTopBar, floatingTabButtonClass } from '@/app/components/FloatingTopBar'
 import { AiAdvisorPromptSettingsCard } from '@/app/boss/analysis/AiAdvisorPromptSettings'
 import AiModelPoolPanel from './components/AiModelPoolPanel'
+import AgentSettingsCard from './components/AgentSettingsCard'
 import AiAdvisorPolicyCard from './components/AiAdvisorPolicyCard'
 import CollectionSafetyPanel from './components/CollectionSafetyPanel'
 import McpServerCard from './components/McpServerCard'
@@ -98,6 +101,7 @@ export default function EnvConfig() {
     placeholderCount?: number
     templateWarning?: string | null
     maskedCount?: number
+    careerSource?: string
     renderedPrompt?: string
     generatedGreeting?: string
     wouldSkipJob?: boolean
@@ -231,6 +235,7 @@ export default function EnvConfig() {
         placeholderCount: data.placeholderCount,
         templateWarning: data.templateWarning ?? null,
         maskedCount: data.maskedCount,
+        careerSource: data.careerSource,
         renderedPrompt: data.renderedPrompt,
         generatedGreeting: data.generatedGreeting,
         wouldSkipJob: Boolean(data.wouldSkipJob),
@@ -326,7 +331,7 @@ export default function EnvConfig() {
               <InfoTip
                 maxWidth={380}
                 label="保存与安全脱敏说明"
-                content="设置页各分区均为卡片内就地保存或即改即存：模型配置、自定义路由与外部 AI 助手 (MCP) 即改即存；自动打招呼模板与 AI 参谋高级提示词在各自卡片底部点击保存；高德地图 Key 与采集浏览器配置在「采集与安全」卡片内保存。所有密钥仅存本机 SQLite 且全站前端零明文 API Key 回传。"
+                content="设置页各分区均为卡片内就地保存或即改即存：模型配置、自定义路由与外部 AI 助手 (MCP) 即改即存；自动打招呼模板与深度研判高级提示词在各自卡片底部点击保存；高德地图 Key 与采集浏览器配置在「采集与安全」卡片内保存。所有密钥仅存本机 SQLite 且全站前端零明文 API Key 回传。"
               />
             </div>
           </>
@@ -439,6 +444,9 @@ export default function EnvConfig() {
       {/* ==================== Tab 2：AI 策略与提示词 ==================== */}
       {activeTab === 'ai-policy' && (
         <div className="space-y-5">
+          {/* 0. 择栖参谋开关与每日 Token 预算（统一收口至 AI 策略，不与对话页重复） */}
+          <AgentSettingsCard />
+
           {/* 1. AI 深度分析策略（全平台共享，即改即存） */}
           <AiAdvisorPolicyCard onOpenCollectionTab={() => setActiveTab('collection')} />
 
@@ -597,10 +605,11 @@ export default function EnvConfig() {
                       >
                         <span>{greetingTestResult.message}</span>
                         {greetingTestResult.sampleSource && (
-                          <span className="text-[11px] opacity-80">{greetingTestResult.sampleSource}</span>
+                          <span className="privacy-mask text-[11px] opacity-80">{greetingTestResult.sampleSource}</span>
                         )}
                       </div>
 
+                      <CareerSource text={greetingTestResult.careerSource}/>
                       {greetingTestResult.mode === 'DRY_RUN_LLM' && greetingTestResult.generatedGreeting && (
                         <div
                           className={`rounded-xl border p-3.5 space-y-2 ${
@@ -622,7 +631,7 @@ export default function EnvConfig() {
                               {greetingTestResult.reasoningEffortApplied ? ` · 强度 ${greetingTestResult.reasoningEffortApplied}` : ''}
                             </span>
                           </div>
-                          <div className="whitespace-pre-wrap text-sm leading-6 text-foreground">
+                          <div className="privacy-mask-strong whitespace-pre-wrap break-words text-sm leading-6 text-foreground">
                             {greetingTestResult.generatedGreeting}
                           </div>
                         </div>
@@ -640,7 +649,7 @@ export default function EnvConfig() {
                               : `展开查看完整外发脱敏提示词（已自动脱敏 ${greetingTestResult.maskedCount ?? 0} 处敏感信息）`}
                           </button>
                           {showRenderedPrompt && (
-                            <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection p-3 text-xs leading-5 text-foreground/85 font-sans">
+                            <pre className="privacy-mask-strong max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection p-3 text-xs leading-5 text-foreground/85 font-sans">
                               {greetingTestResult.renderedPrompt}
                             </pre>
                           )}

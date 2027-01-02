@@ -14,8 +14,13 @@ public final class CareerModels {
                           List<Salary> marketAnchor, Roadmap actionRoadmap) {}
     public record Dossier(long version, Profile profile, List<Long> linkedTrackIds, List<String> lockedSections,
                           String changeSummary, String updatedAt) {}
-    public record Track(long id, String name) {}
-    public record Master(long id, String title, String updatedAt) {}
+    public record Track(long id, String name, boolean enabled, boolean isDefault, String city,
+                        Integer salaryMinK, Integer salaryMaxK, List<String> jobNatures, Long resumeId) {}
+    public record Master(long id, String title, String updatedAt, boolean active,
+                         String summaryText, List<String> skills, List<String> roles,
+                         Integer yearsOfExperience, String degree, String homeCity) {}
+    public record AiProfileDraft(String stageSummary, String strengths, String gaps,
+                                 long sourceMasterId, String sourceMasterTitle, String modelUsed) {}
 
     public enum Scope { ALL_RELATED, TRACK_ONLY, PERSONAL_ONLY }
     public enum Origin { RESUME_EXTRACTED, USER_MANUAL, QA_CONFIRMED, AI_PROPOSED }
@@ -41,7 +46,8 @@ public final class CareerModels {
     public record Selection(List<Entry> usable, List<Entry> needsRecheck) {}
     public record Snapshot(String id, String triggerType, String summary, int itemCount, String createdAt) {}
     public record Workspace(long revision, String observedAt, Dossier current, List<Dossier> history, List<Track> tracks,
-                            List<Master> masters, List<Entry> entries, List<Snapshot> snapshots) {}
+                            List<Master> masters, List<Entry> entries, List<Snapshot> snapshots,
+                            CareerFeedbackService.Health health, boolean aiConfigured) {}
 
     public static class Conflict extends RuntimeException {
         public Conflict(String message) { super(message); }

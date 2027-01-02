@@ -147,11 +147,11 @@ function PromptSettingsBody({
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.success) {
-        setFeedback({ success: false, text: data.message || "保存 AI 参谋高级设置失败" })
+        setFeedback({ success: false, text: data.message || "保存深度研判高级设置失败" })
         return
       }
       applySettings(data)
-      const msg = data.message || "已保存 AI 参谋高级设置（下次重评或生成面试攻略立即生效）"
+      const msg = data.message || "已保存深度研判高级设置（下次重评或生成面试攻略立即生效）"
       setFeedback({ success: true, text: msg })
       onSaved?.(msg)
     } catch {
@@ -165,14 +165,14 @@ function PromptSettingsBody({
     return (
       <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin text-violet-500" />
-        <span>加载 AI 参谋提示词配置...</span>
+        <span>加载深度研判提示词配置...</span>
       </div>
     )
   }
   if (!loaded) {
     return (
       <div role="alert" className="flex items-center justify-between gap-3 text-xs">
-        <span>{feedback?.text || "加载 AI 参谋提示词配置失败"}</span>
+        <span>{feedback?.text || "加载深度研判提示词配置失败"}</span>
         <Button type="button" size="sm" variant="outline" onClick={() => setLoadAttempt((n) => n + 1)}>重试读取</Button>
       </div>
     )
@@ -404,7 +404,7 @@ export function AiAdvisorPromptSettingsCard({ defaultExpanded = false }: { defau
       onOpenChange={setExpanded}
       className="animate-in fade-in slide-in-from-bottom-6 duration-300"
       icon={<SlidersHorizontal className="h-4 w-4" />}
-      title="AI 参谋高级设置（研判标尺与面试提示词）"
+      title="深度研判高级设置（研判标尺与面试提示词）"
       badge={
         <span className="rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[11px] font-medium">
           高级自定义
@@ -464,7 +464,7 @@ export function AiAdvisorPromptSettingsModal({
         <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-100 dark:border-white/10 bg-white/95 dark:bg-[#171d29]/95 backdrop-blur px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-            <h3 className="text-sm font-bold text-foreground">AI 参谋高级设置 · 研判与面试提示词</h3>
+            <h3 className="text-sm font-bold text-foreground">深度研判高级设置 · 研判与面试提示词</h3>
           </div>
           <button
             type="button"

@@ -12,6 +12,7 @@ import {
   Save,
   Scale,
   ShieldAlert,
+  Sparkles,
   Zap,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -52,6 +53,8 @@ function sceneIcon(sceneKey: string) {
       return <Scale className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
     case 'VISION_EXTRACT':
       return <ImageIcon className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+    case 'AGENT_CHAT':
+      return <Sparkles className="h-4 w-4 text-primary" />
     default:
       return <Brain className="h-4 w-4 text-primary" />
   }

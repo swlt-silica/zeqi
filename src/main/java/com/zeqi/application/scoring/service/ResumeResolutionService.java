@@ -1,5 +1,8 @@
 package com.zeqi.application.scoring.service;
 
+import com.zeqi.application.career.AgentCoreContextProvider;
+import com.zeqi.application.career.AgentCoreContextProvider.Context;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.zeqi.application.entity.AiEntity;
 import com.zeqi.application.entity.BossConfigEntity;
@@ -102,8 +105,14 @@ public class ResumeResolutionService {
             Long trackId,
             Path imagePath,
             String imageUrl,
-            List<ParsedResumeProjectDto> projects, boolean imagePredatesSuggestion
+            List<ParsedResumeProjectDto> projects, boolean imagePredatesSuggestion, String resumeRevisionTag,
+            Long evidenceResumeId
     ) {
+        public ResolvedResumeSnapshot(Long resumeId, String title, String source, String text, String greeting,
+                                      String background, Long track, Path image, String url, List<ParsedResumeProjectDto> projects,
+                                      boolean staleImage) {
+            this(resumeId,title,source,text,greeting,background,track,image,url,projects,staleImage,null,null);
+        }
         public ResolvedResumeSnapshot(Long resumeId, String title, String source, String text, String greeting,
                                       String background, Long track, Path image, String url, List<ParsedResumeProjectDto> projects) {
             this(resumeId,title,source,text,greeting,background,track,image,url,projects,false);
@@ -178,6 +187,23 @@ public class ResumeResolutionService {
 
     @Autowired(required = false)
     private AiService aiService;
+
+    @Autowired(required=false)
+    private com.zeqi.application.career.CareerFeedbackService careerFeedback;
+
+    @org.springframework.context.annotation.Lazy
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentCoreContextProvider careerContext;
+
+    public Context greetingContext(ResolvedResumeSnapshot snapshot,String job) {
+        if (careerContext==null || snapshot==null) return Context.EMPTY;
+        return careerContext.greeting(snapshot.trackId(),snapshot.evidenceResumeId(),job);
+    }
+
+    public void recordDelivered(Long jobId, ResolvedResumeSnapshot snapshot) {
+        if (careerFeedback!=null && snapshot!=null && jobId!=null)
+            careerFeedback.delivery("boss",jobId,snapshot.trackId(),snapshot.resumeRevisionTag());
+    }
 
     @Autowired(required = false)
     private JobTrackMapper jobTrackMapper;
@@ -362,7 +388,18 @@ public class ResumeResolutionService {
         UserResumeEntity parent = tailored && entity.getParentResumeId() != null && userResumeMapper != null
                 ? userResumeMapper.selectById(entity.getParentResumeId()) : null;
         UserResumeEntity mother = tailored ? parent : entity;
-        String aiBackground = resolveAiBackground(mother, profile, resumeText);
+        boolean generated = mother!=null && "AI_OPTIMIZED".equals(mother.getGeneratedOrigin());
+        // 同一份快照固定原始证据和版本，预览、实际生成均沿用它。
+        UserResumeEntity original = generated
+                ? (userResumeService==null ? null : userResumeService.originalMaster(mother)) : mother;
+        String aiBackground;
+        if (generated || (tailored && mother==null)) {
+            String evidence = UserResumeService.originalText(original);
+            aiBackground=evidence.substring(0,Math.min(evidence.length(),500));
+        } else {
+            String raw = tailored ? firstNonBlank(mother.getStructuredMarkdown(),mother.getSanitizedText()) : resumeText;
+            aiBackground=resolveAiBackground(mother,profile,com.zeqi.application.career.CareerPrivacy.resume(raw,mother.getTitle()));
+        }
 
         Path imagePath = userResumeService != null
                 ? userResumeService.resolveResumeImagePath(entity).orElse(null)
@@ -397,13 +434,14 @@ public class ResumeResolutionService {
                 trackId,
                 imagePath,
                 imageUrl,
-                projects, tailored && userResumeService != null && userResumeService.isOutdatedResumeImage(entity)
+                projects, tailored && userResumeService != null && userResumeService.isOutdatedResumeImage(entity),
+                UserResumeService.deliveryRevisionTag(entity),original==null ? null : original.getId()
         );
     }
 
     private ResolvedResumeSnapshot buildLegacyFallback(PreferenceProfileDto profile, Long trackId, String trackSayHiOverride) {
         String rawResume = profile != null && profile.getResumeText() != null ? profile.getResumeText() : "";
-        String sanitizedResume = ResumeSanitizer.sanitizeForExternalAi(rawResume);
+        String sanitizedResume = com.zeqi.application.career.CareerPrivacy.resume(rawResume,null);
         Path legacyImg = bossResumeImageService != null
                 ? bossResumeImageService.getCurrentImagePath().orElse(null)
                 : null;
@@ -428,7 +466,7 @@ public class ResumeResolutionService {
                 mother != null ? mother.getSummaryText() : null,
                 profile != null ? profile.getGreetingIntroduce() : null,
                 loadLegacyAiIntroduce());
-        if (background != null) return ResumeSanitizer.sanitizeForExternalAi(background);
+        if (background != null) return com.zeqi.application.career.CareerPrivacy.resume(background,null);
         return sanitizedResume != null && sanitizedResume.length() > 500
                 ? sanitizedResume.substring(0, 500).strip() : sanitizedResume;
     }

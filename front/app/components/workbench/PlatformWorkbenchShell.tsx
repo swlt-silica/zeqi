@@ -29,6 +29,7 @@ import {
 } from '@/lib/remote-browser'
 import { effectiveDetailClickLimit, formatScanQuotaPhrase } from '@/lib/collection-limits'
 import { getPlatformDescriptor, normalizePlatformId, type PlatformId } from '@/lib/platforms'
+import { parseExplicitInterviewRoundParam, type InterviewRoundType } from '@/lib/interview-rounds'
 import { resolveWorkbenchLocation } from '@/lib/track-location'
 import { createSSEWithBackoff } from '@/lib/sse'
 import AnalysisContent, {
@@ -45,6 +46,7 @@ import PlatformExpectationsCard from '@/app/components/PlatformExpectationsCard'
 import { usePlatformTracks } from '@/app/components/usePlatformTracks'
 import PreScanCheckModal, { shouldPromptPreScanCheck } from '@/app/components/PreScanCheckModal'
 import CommercialPlatformTour from '@/app/components/workbench/CommercialPlatformTour'
+import { UrlSearchWatcher } from '@/app/components/UrlSearchWatcher'
 import {
   FloatingTabBar,
   FloatingTopBar,
@@ -160,6 +162,8 @@ export default function PlatformWorkbenchShell({
       const url = new URL(window.location.href)
       url.searchParams.set('tab', next)
       url.searchParams.delete('jobId')
+      url.searchParams.delete('stage')
+      url.searchParams.delete('round')
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
     } catch {}
   }, [])
@@ -191,6 +195,8 @@ export default function PlatformWorkbenchShell({
     liveLogCount: 0,
   })
   const [advisorFocusJobId, setAdvisorFocusJobId] = useState<number | null>(null)
+  const [advisorFocusStage, setAdvisorFocusStage] = useState<'stage1' | 'stage2' | 'stage3' | null>(null)
+  const [advisorFocusRound, setAdvisorFocusRound] = useState<InterviewRoundType | null>(null)
   const [jobsFocusJobId, setJobsFocusJobId] = useState<number | null>(null)
   const [advisorPoolMeta, setAdvisorPoolMeta] = useState<{ total: number; active: number }>({
     total: 0,
@@ -289,10 +295,12 @@ export default function PlatformWorkbenchShell({
     triggerMonitorRefresh()
   }, [configSavedSeq, triggerMonitorRefresh])
 
-  // 解析 URL 深度直达参数（与 Boss 页签对齐）
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const params = new URLSearchParams(window.location.search)
+  const urlInitializedRef = useRef(false)
+  // 解析 URL 深度直达参数（支持跨页与同平台参谋抽屉链接即时同步）
+  const applyUrlSearch = useCallback((search: string) => {
+    const isInitial = !urlInitializedRef.current
+    urlInitializedRef.current = true
+    const params = new URLSearchParams(search)
     const tab = params.get('tab')
     if (tab === 'charts' || tab === 'jobs' || tab === 'advisor' || tab === 'config') {
       setActiveViewState(tab)
@@ -303,7 +311,7 @@ export default function PlatformWorkbenchShell({
       if (Number.isFinite(parsedTid) && parsedTid > 0) {
         setSelectedTrackId(parsedTid)
       }
-    } else {
+    } else if (isInitial) {
       try {
         const saved = window.localStorage.getItem(trackStorageKey)
         if (saved && /^\d+$/.test(saved)) {
@@ -320,6 +328,11 @@ export default function PlatformWorkbenchShell({
       if (Number.isFinite(parsedId) && parsedId > 0) {
         if (tab === 'advisor') {
           setAdvisorFocusJobId(parsedId)
+          const stageParam = params.get('stage')
+          setAdvisorFocusStage(
+            stageParam === 'stage1' || stageParam === 'stage2' || stageParam === 'stage3' ? stageParam : null
+          )
+          setAdvisorFocusRound(parseExplicitInterviewRoundParam(params.get('round')))
         } else {
           if (!tab) setActiveViewState('jobs')
           setJobsFocusJobId(parsedId)
@@ -849,6 +862,7 @@ export default function PlatformWorkbenchShell({
 
   return (
     <div className="space-y-3.5">
+      <UrlSearchWatcher onSearchChange={applyUrlSearch} />
       {/* 无框通透顶栏：左 平台身份态 | 中 居中悬浮白底胶囊 4-Tab | 右 核心扫描操作 + 记录 */}
       <FloatingTopBar
         left={
@@ -1637,7 +1651,13 @@ export default function PlatformWorkbenchShell({
           platform={platform}
           selectedTrackId={selectedTrackId}
           focusJobId={advisorFocusJobId}
-          onFocusConsumed={() => setAdvisorFocusJobId(null)}
+          focusStage={advisorFocusStage}
+          focusRound={advisorFocusRound}
+          onFocusConsumed={() => {
+            setAdvisorFocusJobId(null)
+            setAdvisorFocusStage(null)
+            setAdvisorFocusRound(null)
+          }}
           externalRefreshSignal={dataRefreshSeq}
           onNavigateToJobs={() => setActiveView('jobs')}
           onDataMutated={() => {

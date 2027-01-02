@@ -1,4 +1,6 @@
-"use client"
+'use client'
+
+import { CareerSource } from '@/app/components/CareerSource'
 
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -81,6 +83,7 @@ export default function BossGreetingConfirmModal({
   const sending = externalSending || confirming
   const [loadingDraft, setLoadingDraft] = useState(false)
   const [generatingAi, setGeneratingAi] = useState(false)
+  const [careerSource,setCareerSource] = useState<string>()
   const [message, setMessage] = useState("")
   const [defaultSayHi, setDefaultSayHi] = useState("")
   const [tailoredSayHi, setTailoredSayHi] = useState("")
@@ -303,6 +306,7 @@ export default function BossGreetingConfirmModal({
     const session = sessionRef.current
     const revision = editRevision.current
     const resumeAtStart = resumeRevision.current
+    setCareerSource(undefined)
     setGeneratingAi(true)
     setAiNote(null)
     try {
@@ -342,6 +346,7 @@ export default function BossGreetingConfirmModal({
         setAiNote({ type: "info", text: "已保留你在生成期间编辑的文本。" })
         return
       }
+      setCareerSource(data.careerSource)
       setMessage(generated)
       setSourceTag("ai_live")
       setAiNote({
@@ -611,6 +616,7 @@ export default function BossGreetingConfirmModal({
             </div>
           </div>
 
+          {sourceTag==="ai_live" && aiNote && <CareerSource text={careerSource}/>}
           {aiNote && (
             <div
               className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${

@@ -333,6 +333,8 @@ public class OfferIntelController {
             body.put("success", true);
             body.putAll(res);
             return ResponseEntity.ok(body);
+        } catch (com.zeqi.application.career.CareerModels.Conflict e) {
+            return ResponseEntity.status(409).body(Map.of("success", false, "message", e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("success", false, "message", e.getMessage()));
         } catch (Exception e) {

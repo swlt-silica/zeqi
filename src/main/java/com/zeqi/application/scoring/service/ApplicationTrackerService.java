@@ -103,6 +103,9 @@ public class ApplicationTrackerService implements ApplicationRunner {
     private PlatformTransactionManager transactionManager;
 
     @Autowired(required = false)
+    private com.zeqi.application.career.CareerFeedbackService careerFeedback;
+
+    @Autowired(required = false)
     private PlatformJobAdapterRegistry adapterRegistry;
 
     @Autowired(required = false)
@@ -186,8 +189,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
 
         return ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
-                () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>()
-                        .setSql("id = id").apply("1 = 0")),
+                this::primeTrackerWriteLock,
                 () -> {
                     JobApplicationTrackerEntity existing = findEntity(p, jobKey);
                     if (existing != null) {
@@ -262,8 +264,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
 
         return ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
-                () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>()
-                        .setSql("id = id").apply("1 = 0")),
+                this::primeTrackerWriteLock,
                 () -> {
                     List<JobApplicationTrackerEntity> existingRows = trackerMapper.selectList(
                             new QueryWrapper<JobApplicationTrackerEntity>().eq("platform", p));
@@ -652,6 +653,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
     }
 
     private void primeTrackerWriteLock() {
+        if (careerFeedback!=null) careerFeedback.checkMaintenance();
         trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>().setSql("id = id").apply("1 = 0"));
     }
 
@@ -660,6 +662,11 @@ public class ApplicationTrackerService implements ApplicationRunner {
         tracker.setPlatform(platform);
         tracker.setJobKey(jobKey);
         tracker.setSourceRowId(job.getId());
+        List<Long> jobTracks = JobTrackService.parseTrackIds(job.getTrackIdsJson());
+        // 仅当岗位唯一归属单个方向时默认绑定，避免多方向岗位盲绑首项导致与后续实际研判/攻略方向错位
+        if (jobTracks.size() == 1) {
+            tracker.setTrackId(jobTracks.get(0));
+        }
         tracker.setCompanyName(job.getCompanyName());
         tracker.setJobName(job.getJobName());
         tracker.setStage(stage);
@@ -695,8 +702,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
         LocalDateTime now = LocalDateTime.now();
         return ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
-                () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>()
-                        .setSql("id = id").apply("1 = 0")),
+                this::primeTrackerWriteLock,
                 () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>()
                         .eq("platform", p)
                         .eq("job_key", jobKey)
@@ -755,8 +761,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
         String jobKey = BossService.buildBossJobKey(job);
         return ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
-                () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>()
-                        .setSql("id = id").apply("1 = 0")),
+                this::primeTrackerWriteLock,
                 () -> {
                     QueryWrapper<JobApplicationTrackerEntity> qw = new QueryWrapper<JobApplicationTrackerEntity>()
                             .eq("platform", p)
@@ -1481,16 +1486,25 @@ public class ApplicationTrackerService implements ApplicationRunner {
             }
         }
 
-        Set<String> prepKeys = new HashSet<>();
+        Map<String, LinkedHashSet<Long>> prepTracksByKey = new HashMap<>();
+        Map<String, LinkedHashSet<Long>> aiTracksByKey = new HashMap<>();
         if (evaluationMapper != null) {
             QueryWrapper<JobEvaluationEntity> aiQw = new QueryWrapper<JobEvaluationEntity>()
-                    .eq("eval_stage", ScoringModels.STAGE_AI_DEEP);
+                    .eq("eval_stage", ScoringModels.STAGE_AI_DEEP)
+                    .orderByDesc("updated_at");
             if (filterPlatform != null) {
                 aiQw.eq("platform", filterPlatform);
             }
             for (JobEvaluationEntity e : evaluationMapper.selectList(aiQw)) {
-                if (e.getJobKey() != null && AiDeepAnalysisService.parseInterviewPrep(e.getInterviewPrepJson()) != null) {
-                    prepKeys.add(ScoringModels.normalizePlatform(e.getPlatform()) + ":" + e.getJobKey());
+                if (e.getJobKey() == null) continue;
+                String key = ScoringModels.normalizePlatform(e.getPlatform()) + ":" + e.getJobKey();
+                Long tid = e.getTrackId() != null && e.getTrackId() > 0 ? e.getTrackId() : null;
+                if (tid != null) {
+                    aiTracksByKey.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(tid);
+                }
+                boolean hasPrep = AiDeepAnalysisService.parseInterviewPrep(e.getInterviewPrepJson()) != null;
+                if (hasPrep && tid != null) {
+                    prepTracksByKey.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(tid);
                 }
             }
         }
@@ -1504,9 +1518,28 @@ public class ApplicationTrackerService implements ApplicationRunner {
             if (!STAGE_REJECTED.equals(st) && !STAGE_WITHDRAWN.equals(st)) {
                 String compositeKey = ScoringModels.normalizePlatform(row.getPlatform()) + ":" + row.getJobKey();
                 BossJobDataEntity job = jobByPlatformKey.get(compositeKey);
-                ApplicationTrackerDto dto = toDto(row, job != null ? job.getSalary() : null, prepKeys.contains(compositeKey));
+                LinkedHashSet<Long> prepTracks = prepTracksByKey.getOrDefault(compositeKey, new LinkedHashSet<>());
+                LinkedHashSet<Long> aiTracks = aiTracksByKey.getOrDefault(compositeKey, new LinkedHashSet<>());
+
+                Long effectiveTrackId = row.getTrackId() != null && row.getTrackId() > 0 ? row.getTrackId() : null;
+                if (effectiveTrackId == null) {
+                    if (!prepTracks.isEmpty()) {
+                        effectiveTrackId = prepTracks.iterator().next();
+                    } else if (!aiTracks.isEmpty()) {
+                        effectiveTrackId = aiTracks.iterator().next();
+                    } else if (job != null) {
+                        List<Long> jobTracks = JobTrackService.parseTrackIds(job.getTrackIdsJson());
+                        if (!jobTracks.isEmpty()) effectiveTrackId = jobTracks.get(0);
+                    }
+                }
+                boolean hasPrepForEffectiveTrack = effectiveTrackId != null && prepTracks.contains(effectiveTrackId);
+
+                ApplicationTrackerDto dto = toDto(row, job != null ? job.getSalary() : null, hasPrepForEffectiveTrack);
                 if (job != null && job.getId() != null) {
                     dto.setSourceRowId(job.getId());
+                }
+                if (effectiveTrackId != null && effectiveTrackId > 0) {
+                    dto.setTrackId(effectiveTrackId);
                 }
                 activeDtos.add(dto);
             }
@@ -1646,6 +1679,7 @@ public class ApplicationTrackerService implements ApplicationRunner {
                 .platform(e.getPlatform())
                 .jobKey(e.getJobKey())
                 .sourceRowId(e.getSourceRowId())
+                .trackId(e.getTrackId())
                 .companyName(e.getCompanyName())
                 .jobName(e.getJobName())
                 .salary(salary)

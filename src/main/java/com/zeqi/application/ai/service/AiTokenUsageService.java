@@ -50,6 +50,8 @@ public class AiTokenUsageService {
 
     private final AtomicReference<String> counterDayKey = new AtomicReference<>("");
     private final ConcurrentHashMap<String, AtomicLong> todayTokensByScene = new ConcurrentHashMap<>();
+    private final AtomicLong todayAgentAuxTokens = new AtomicLong(0L);
+    private final AtomicLong reservedAgentTokens = new AtomicLong(0L);
     private final AtomicLong droppedCount = new AtomicLong(0L);
     private final AtomicLong clearGeneration = new AtomicLong(0L);
     private final AtomicReference<String> lastPrunedDay = new AtomicReference<>("");
@@ -186,26 +188,96 @@ public class AiTokenUsageService {
         }
     }
 
+    public record BudgetReservation(long reserved, long dailyLimit, long currentUsed, boolean allowed) {}
+
+    /**
+     * M4-0 纯内存 AtomicLong CAS 日预算闸门：并发请求前原子预留估算额度，绝不穿顶；
+     * dailyLimit <= 0 表示关闭预算限制，直接放行。
+     */
+    public BudgetReservation tryReserveDailyBudget(Set<AiScene> scenes, long dailyLimit, long estimatedTokens) {
+        String today = todayKey();
+        ensureCounterDay(today);
+        Set<String> keys = toSceneKeys(scenes);
+        boolean includeAux = includesAgentAux(scenes);
+        long dbTotal = queryDbTokensForDay(today, keys);
+        long initialUsed = Math.max(readMemTokens(keys), dbTotal) + (includeAux ? todayAgentAuxTokens.get() : 0L);
+        if (dailyLimit <= 0L) {
+            return new BudgetReservation(0L, 0L, initialUsed, true);
+        }
+        long est = Math.max(1L, estimatedTokens);
+        while (true) {
+            long used = Math.max(readMemTokens(keys), dbTotal) + (includeAux ? todayAgentAuxTokens.get() : 0L);
+            long currentReserved = reservedAgentTokens.get();
+            if (used + currentReserved + est > dailyLimit) {
+                return new BudgetReservation(0L, dailyLimit, used + currentReserved, false);
+            }
+            if (reservedAgentTokens.compareAndSet(currentReserved, currentReserved + est)) {
+                return new BudgetReservation(est, dailyLimit, used + currentReserved + est, true);
+            }
+        }
+    }
+
+    /** 记录由参谋间接触发的子任务（如简历定制）消耗的 Token，使其纳入参谋日预算而不污染 T-31 场景账本。 */
+    public void addAgentAuxTokens(long delta) {
+        if (delta <= 0L) return;
+        ensureCounterDay(todayKey());
+        todayAgentAuxTokens.addAndGet(delta);
+    }
+
+    /** 返回当前在途预留的参谋 Token 总额，供同轮多步循环准确计算剩余预算。 */
+    public long getReservedAgentTokens() {
+        return reservedAgentTokens.get();
+    }
+
+    /** 请求完成（实际用量已通过 record 记账）或异常退出时归还预留额度。 */
+    public void releaseDailyBudgetReservation(long reserved) {
+        if (reserved <= 0L) return;
+        while (true) {
+            long cur = reservedAgentTokens.get();
+            long next = Math.max(0L, cur - reserved);
+            if (reservedAgentTokens.compareAndSet(cur, next)) return;
+        }
+    }
+
+    public long getReservedAgentTokensForTesting() {
+        return reservedAgentTokens.get();
+    }
+
     /**
      * 供 v1.3.0 智能体每日 Token 预算上限直接复用：融合内存当日累加与 SQLite 汇总，取较大值杜绝低估。
      */
     public long getTodayTokens(Set<AiScene> scenes) {
         String today = todayKey();
         ensureCounterDay(today);
+        Set<String> keys = toSceneKeys(scenes);
+        long memTotal = readMemTokens(keys);
+        long dbTotal = queryDbTokensForDay(today, keys);
+        long aux = includesAgentAux(scenes) ? todayAgentAuxTokens.get() : 0L;
+        return Math.max(memTotal, dbTotal) + aux;
+    }
+
+    private static Set<String> toSceneKeys(Set<AiScene> scenes) {
         Set<String> keys = new HashSet<>();
         if (scenes != null && !scenes.isEmpty()) {
             for (AiScene s : scenes) {
                 if (s != null) keys.add(s.name());
             }
         }
+        return keys;
+    }
+
+    private static boolean includesAgentAux(Set<AiScene> scenes) {
+        return scenes != null && scenes.contains(AiScene.AGENT_CHAT);
+    }
+
+    private long readMemTokens(Set<String> keys) {
         long memTotal = 0L;
         for (Map.Entry<String, AtomicLong> entry : todayTokensByScene.entrySet()) {
             if (keys.isEmpty() || keys.contains(entry.getKey())) {
                 memTotal += entry.getValue().get();
             }
         }
-        long dbTotal = queryDbTokensForDay(today, keys);
-        return Math.max(memTotal, dbTotal);
+        return memTotal;
     }
 
     public UsageSummaryDto summarize(int requestedDays) {
@@ -271,6 +343,14 @@ public class AiTokenUsageService {
     }
 
     public void clearAll() {
+        if (usageMapper == null) {
+            clearGeneration.incrementAndGet();
+            todayTokensByScene.clear();
+            todayAgentAuxTokens.set(0L);
+            reservedAgentTokens.set(0L);
+            counterDayKey.set(todayKey());
+            return;
+        }
         ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
                 this::lockUsageWrites,
@@ -278,6 +358,8 @@ public class AiTokenUsageService {
                     clearGeneration.incrementAndGet();
                     usageMapper.delete(null);
                     todayTokensByScene.clear();
+                    todayAgentAuxTokens.set(0L);
+                    reservedAgentTokens.set(0L);
                     counterDayKey.set(todayKey());
                     return null;
                 }
@@ -362,6 +444,8 @@ public class AiTokenUsageService {
         String prev = counterDayKey.get();
         if (!today.equals(prev) && counterDayKey.compareAndSet(prev, today)) {
             todayTokensByScene.clear();
+            todayAgentAuxTokens.set(0L);
+            reservedAgentTokens.set(0L);
         }
     }
 

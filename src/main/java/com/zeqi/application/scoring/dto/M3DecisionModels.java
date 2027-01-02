@@ -23,6 +23,7 @@ public final class M3DecisionModels {
     public static final String SOURCE_HR_CHAT = "HR_CHAT";
     public static final String SOURCE_INTERVIEW_ROUND_1 = "INTERVIEW_ROUND_1";
     public static final String SOURCE_INTERVIEW_ROUND_2 = "INTERVIEW_ROUND_2";
+    public static final String SOURCE_INTERVIEW_ROUND_3 = "INTERVIEW_ROUND_3";
     public static final String SOURCE_INTERVIEW_HR = "INTERVIEW_HR";
     public static final String SOURCE_OFFER_TERMS = "OFFER_TERMS";
     public static final String SOURCE_USER_INVESTIGATION = "USER_INVESTIGATION";
@@ -31,6 +32,7 @@ public final class M3DecisionModels {
             SOURCE_HR_CHAT,
             SOURCE_INTERVIEW_ROUND_1,
             SOURCE_INTERVIEW_ROUND_2,
+            SOURCE_INTERVIEW_ROUND_3,
             SOURCE_INTERVIEW_HR,
             SOURCE_OFFER_TERMS,
             SOURCE_USER_INVESTIGATION
@@ -60,7 +62,8 @@ public final class M3DecisionModels {
             case SOURCE_HR_CHAT -> "HR 沟通";
             case SOURCE_INTERVIEW_ROUND_1 -> "一面反馈";
             case SOURCE_INTERVIEW_ROUND_2 -> "二面 / 总监面";
-            case SOURCE_INTERVIEW_HR -> "HR 终面";
+            case SOURCE_INTERVIEW_ROUND_3 -> "三面 / 老板面";
+            case SOURCE_INTERVIEW_HR -> "HR 面";
             case SOURCE_OFFER_TERMS -> "Offer 条款";
             default -> "一手核实";
         };
@@ -347,6 +350,7 @@ public final class M3DecisionModels {
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class AiNegotiationAdviceDto {
+        private String careerSource;
         private String suggestedQuoteRange;
         private String bottomLine;
         @Builder.Default
@@ -491,6 +495,7 @@ public final class M3DecisionModels {
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class AiRejectionInsightDto {
+        private String careerSource;
         private int sampleCount;
         private String executiveSummary;
         @Builder.Default

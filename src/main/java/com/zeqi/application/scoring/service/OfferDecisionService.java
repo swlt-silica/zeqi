@@ -1,5 +1,10 @@
 package com.zeqi.application.scoring.service;
 
+import com.zeqi.application.career.AgentCoreContextProvider;
+import com.zeqi.application.career.AgentCoreContextProvider.Context;
+import com.zeqi.application.career.CareerFeedbackService;
+import com.zeqi.application.career.CareerFeedbackService.Event;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -76,6 +81,12 @@ public class OfferDecisionService {
 
     @Autowired(required = false)
     private AiService aiService;
+
+    @org.springframework.context.annotation.Lazy
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private AgentCoreContextProvider careerContext;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private CareerFeedbackService careerFeedback;
 
     @Autowired(required = false)
     private ConfigService configService;
@@ -513,9 +524,11 @@ public class OfferDecisionService {
                 }
                 """;
 
-        AiService.AiChatResult res = callLongLlm(sysPrompt, userPrompt.toString(), true);
+        var career = careerContext==null ? Context.EMPTY : careerContext.core(trackId,null,userPrompt.toString());
+        AiService.AiChatResult res = callLongLlm(sysPrompt, career.attach(userPrompt.toString()), true);
         JSONObject root = parseJsonLenient(res != null ? res.content() : "");
-        return AiRejectionInsightDto.builder()
+        if (careerFeedback!=null) careerFeedback.activity(Event.REJECTION_REVIEW,null,null,trackId);
+        return AiRejectionInsightDto.builder().careerSource(career.source())
                 .sampleCount(rejectedItems.size())
                 .executiveSummary(cleanStr(root.optString("executiveSummary", ""), 260))
                 .commonPatterns(readStringList(root.optJSONArray("commonPatterns"), 4, 160))
@@ -632,7 +645,10 @@ public class OfferDecisionService {
         BossJobDataEntity job = loadPlatformJobById(p, jobId);
         int purgedIntelCount = ScoringWriteLock.executeInWriteTransaction(
                 transactionManager,
-                () -> trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>().setSql("id = id").apply("1 = 0")),
+                () -> {
+                    if (careerFeedback!=null) careerFeedback.checkMaintenance();
+                    trackerMapper.update(null, new UpdateWrapper<JobApplicationTrackerEntity>().setSql("id = id").apply("1 = 0"));
+                },
                 () -> {
                     String jobKey = job != null ? BossService.buildBossJobKey(job) : null;
                     var query = new QueryWrapper<JobApplicationTrackerEntity>().eq("platform", p);
@@ -830,9 +846,11 @@ public class OfferDecisionService {
             user.append("\n### 已核实一手情报（已脱敏）\n").append(intelCtx.promptBlock()).append("\n");
         }
 
-        AiService.AiChatResult res = callLlm(systemPrompt, ResumeSanitizer.sanitizeForExternalAi(user.toString()), true);
+        var career = careerContext==null ? Context.EMPTY : careerContext.core(trackId,null,job.getJobName()+" "+job.getJobDescription());
+        AiService.AiChatResult res = callLlm(systemPrompt, career.attach(ResumeSanitizer.sanitizeForExternalAi(user.toString())), true);
         JSONObject root = parseJsonLenient(res.content());
-        return AiNegotiationAdviceDto.builder()
+        if (careerFeedback!=null) careerFeedback.activity(Event.NEGOTIATION,p,jobId,trackId);
+        return AiNegotiationAdviceDto.builder().careerSource(career.source())
                 .suggestedQuoteRange(cleanStr(root.optString("suggestedQuoteRange", ""), 180))
                 .bottomLine(cleanStr(root.optString("bottomLine", ""), 160))
                 .alternativeTerms(readStringList(root.optJSONArray("alternativeTerms"), 5, 120))

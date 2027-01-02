@@ -11,6 +11,8 @@ import {
   Activity,
   AlertTriangle,
   Archive,
+  ArrowLeft,
+  ArrowUpRight,
   Building2,
   Check,
   ChevronDown,
@@ -24,6 +26,7 @@ import {
   MapPin,
   MessageSquarePlus,
   MoreHorizontal,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -33,6 +36,8 @@ import {
   User,
   X,
 } from "lucide-react"
+import { AdvisorChatCore } from "@/app/assistant/AdvisorChatCore"
+import { useAdvisorSession } from "@/app/assistant/AdvisorSessionProvider"
 import AiDeepReportPanel, {
   type AnalysisTask,
   type CompanySnapshot,
@@ -476,6 +481,21 @@ export default function BossJobDetailDrawer({
 }) {
   const { privacyMode } = usePrivacy()
   const { confirmAiAction, aiConfirmDialog } = useAiActionConfirm()
+  const {
+    advisorEnabled,
+    drawerOpen: globalAdvisorDrawerOpen,
+    intelMutationTick,
+    activateContextInPlace,
+    registerInPlaceToggle,
+    continueInFullPage,
+    startNewChat,
+    messages: advisorMessages,
+    streaming: advisorStreaming,
+  } = useAdvisorSession()
+  const [advisorView, setAdvisorView] = useState(false)
+  const advisorViewRef = useRef(advisorView)
+  advisorViewRef.current = advisorView
+  const openAdvisorRef = useRef<() => void>(() => {})
   const platformDesc = getPlatformDescriptor(platform)
   const [copiedField, setCopiedField] = useState<string | null>(null)
   const initialTrackId = selectedTrackId ?? job?.bestTrackId ?? job?.trackScores?.[0]?.trackId ?? null
@@ -560,6 +580,7 @@ export default function BossJobDetailDrawer({
     setLoadingTrackView(false)
     setShowFooterMoreMenu(false)
     setShowDeliverSplitMenu(false)
+    setAdvisorView(false)
   }, [platform, job?.id, initialTrackId])
 
   useEffect(() => {
@@ -720,24 +741,39 @@ export default function BossJobDetailDrawer({
         target &&
         (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)
       if (e.key === "Escape") {
+        if (e.defaultPrevented || globalAdvisorDrawerOpen) return
         e.preventDefault()
+        if (advisorView) {
+          setAdvisorView(false)
+          return
+        }
         if (showFooterMoreMenu || showDeliverSplitMenu) {
           setShowFooterMoreMenu(false)
           setShowDeliverSplitMenu(false)
           return
         }
         onClose()
-      } else if (!inInput && e.key === "ArrowUp") {
+      } else if (!inInput && !advisorView && e.key === "ArrowUp") {
         e.preventDefault()
         onPrev()
-      } else if (!inInput && e.key === "ArrowDown") {
+      } else if (!inInput && !advisorView && e.key === "ArrowDown") {
         e.preventDefault()
         onNext()
       }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [job, onClose, onPrev, onNext, showFooterMoreMenu, showDeliverSplitMenu])
+  }, [job, onClose, onPrev, onNext, showFooterMoreMenu, showDeliverSplitMenu, advisorView, globalAdvisorDrawerOpen])
+
+  // 岗位详情打开期间接管 Alt+K：原地切进/切出本抽屉内的参谋视图，绝不叠开第二抽屉（用 ref 判断，避免 updater 内跨组件 setState）
+  useEffect(() => {
+    if (!job || !advisorEnabled) return
+    registerInPlaceToggle(() => {
+      if (advisorViewRef.current) setAdvisorView(false)
+      else openAdvisorRef.current()
+    })
+    return () => registerInPlaceToggle(null)
+  }, [job, advisorEnabled, registerInPlaceToggle])
 
   const jdRendered = useMemo(() => {
     if (!job?.jobDescription) return null
@@ -822,6 +858,47 @@ export default function BossJobDetailDrawer({
   const dimensionList = pre?.dimensions ? Object.values(pre.dimensions) : []
   const trackScores = job.trackScores && job.trackScores.length > 0 ? job.trackScores : (activeJob.trackScores ?? [])
 
+  const handleOpenAdvisorView = () => {
+    if (!advisorEnabled) return
+    const company = (job.companyName || "").trim()
+    const role = (job.jobName || "").trim()
+    const advisorGrade = activeJob.aiDeep?.grade || grade
+    const subtitleParts = [
+      job.location?.trim(),
+      job.salary?.trim(),
+      advisorGrade && advisorGrade !== "-" ? `${advisorGrade} 级` : "",
+    ].filter(Boolean)
+    const targetTitle = company ? `${company} · ${role || "该岗位"}` : role || "该岗位"
+    activateContextInPlace({
+      label: targetTitle,
+      subtitle: subtitleParts.join(" · ") || undefined,
+      platform,
+      jobId: job.id,
+      trackId: effectiveTrackId ?? undefined,
+      companyName: company || undefined,
+      industry: job.industry?.trim() || undefined,
+      city: job.location?.split(/[·\-\s,/]+/)[0]?.trim() || undefined,
+      scopeKey: `job:${platform}:${job.id}`,
+      quickPrompts: [
+        {
+          label: "这家公司和这个岗位值得投吗？",
+          prompt: `请结合我的简历、岗位要求与已有的公司背调信息，评估「${targetTitle}」是否值得投递，指出核心匹配点与需要留意的风险。`,
+        },
+        {
+          label: "这个岗位有哪些隐藏风险或需要向 HR 核实的点？",
+          prompt: `请帮我检查「${targetTitle}」的 JD 描述、公司背调和已知情报，列出最值得向 HR 核实的 3 个关键问题。`,
+        },
+        {
+          label: "帮我针对这个岗位改简历",
+          prompt: `请针对「${targetTitle}」结合我的简历生成岗位定制草稿，并只基于我的真实经历优化表述。`,
+          sceneHint: "TAILOR_RESUME",
+        },
+      ],
+    })
+    setAdvisorView(true)
+  }
+  openAdvisorRef.current = handleOpenAdvisorView
+
   return createPortal(
     <div
       className="fixed inset-0 z-[9990] flex justify-end bg-black/35 backdrop-blur-[1px]"
@@ -837,6 +914,8 @@ export default function BossJobDetailDrawer({
           disableEnterAnimation ? "" : " animate-in slide-in-from-right duration-200"
         }`}
       >
+        {/* 同容器视图切换：切到参谋时通过 hidden 保留详情 DOM，确保返回后 JD 滚动位置、未保存笔记、方向视角与列表筛选 100% 不丢失 */}
+        <div className={advisorView && advisorEnabled ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         {/* 顶部导航条：上一条 / 下一条 + 关闭 */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/10 px-5 py-3 bg-slate-50/80 dark:bg-white/5">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -901,6 +980,18 @@ export default function BossJobDetailDrawer({
                 <span>找同岗</span>
               </Link>
             </Tooltip>
+            {advisorEnabled && (
+              <Tooltip content="在同一抽屉内直接问择栖参谋，返回后保留阅读位置与未保存笔记">
+                <button
+                  type="button"
+                  onClick={handleOpenAdvisorView}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-primary/35 bg-primary/[0.06] px-2 text-xs font-medium text-primary hover:bg-primary/12 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>问参谋</span>
+                </button>
+              </Tooltip>
+            )}
             {effectiveExternalHref && (
               <Tooltip
                 content={
@@ -2083,7 +2174,7 @@ export default function BossJobDetailDrawer({
                 platform={platform}
                 jobId={job.id}
                 trackId={effectiveTrackId}
-                refreshKey={aiReportRefreshKey + intelRefreshTick}
+                refreshKey={aiReportRefreshKey + intelRefreshTick + intelMutationTick}
                 onIntelChanged={() => setIntelRefreshTick((tick) => tick + 1)}
                 onReevalQueued={(msg) => {
                   onReportNotice?.({ success: true, text: msg })
@@ -2097,7 +2188,7 @@ export default function BossJobDetailDrawer({
                   platform={platform}
                   jobId={job.id}
                   trackId={effectiveTrackId}
-                  refreshKey={aiReportRefreshKey + intelRefreshTick}
+                  refreshKey={aiReportRefreshKey + intelRefreshTick + intelMutationTick}
                   onFactsSaved={() => setIntelRefreshTick((tick) => tick + 1)}
                 />
               </div>
@@ -2460,6 +2551,53 @@ export default function BossJobDetailDrawer({
             </div>
           )
         })()}
+        </div>
+
+        {advisorView && advisorEnabled && (
+          <div className="flex min-h-0 flex-1 flex-col" aria-label="岗位详情参谋视图">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/10 px-4 py-3 bg-slate-50/80 dark:bg-white/5">
+              <button
+                type="button"
+                onClick={() => setAdvisorView(false)}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2.5 text-xs font-medium text-foreground hover:border-primary/45 hover:text-primary transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>返回岗位详情</span>
+              </button>
+              <div className="flex items-center gap-1.5">
+                {(advisorMessages.length > 0 || advisorStreaming) && (
+                  <button
+                    type="button"
+                    onClick={() => startNewChat(true)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>新话题</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => continueInFullPage(onClose)}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-blacksection px-2 text-xs text-muted-foreground hover:border-primary/45 hover:text-primary transition-colors cursor-pointer"
+                >
+                  <span>在完整页继续</span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+                <Tooltip content="关闭抽屉">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="关闭抽屉"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-slate-200/70 dark:hover:bg-white/10 hover:text-foreground cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+            <AdvisorChatCore mode="embedded" allowClearContext={false} onNavigateLink={onClose} />
+          </div>
+        )}
         {aiConfirmDialog}
       </div>
     </div>,

@@ -57,6 +57,23 @@ public class AgentMemoryService {
         return store.write(rev, () -> selector.requireEntry(persist(null, input, Origin.QA_CONFIRMED, "ACTIVE")));
     }
 
+    // 文件无法证明内容由谁确认。跨端导入与本地提取一样，先置于待确认区。
+    String importPending(EntryInput input) {
+        return persist(null,input,Origin.USER_MANUAL,"PROPOSED");
+    }
+
+    public void review(long revision,String id) {
+        store.write(revision,()->{
+            var item=editable(id);
+            if (!"ACTIVE".equals(item.status()) || item.category()==Category.CAREER_FACT || "PERMANENT".equals(item.ttlTier()))
+                throw new IllegalArgumentException("只能续期已确认的阶段或短期记忆");
+            var time=LocalDateTime.now();
+            return store.db.update("UPDATE agent_memory_item SET review_after_at=?,expires_at=?,updated_at=? WHERE id=?",
+                    "STAGE".equals(item.ttlTier()) ? time.plusDays(30).toString() : null,
+                    "EPHEMERAL".equals(item.ttlTier()) ? time.plusDays(14).toString() : null,time.toString(),id);
+        });
+    }
+
     private String persist(Entry old, EntryInput input, Origin origin, String status) {
         Category category = input.category();
         boolean fact = category == Category.CAREER_FACT;
@@ -166,6 +183,24 @@ public class AgentMemoryService {
         });
     }
 
+    public int dismissAllPending(long rev) {
+        return store.write(rev, () -> {
+            var ids = store.db.queryForList(
+                    "SELECT id FROM agent_memory_item WHERE status='PROPOSED' AND locked=0", String.class);
+            if (ids.isEmpty()) return 0;
+            String at = now();
+            for (String id : ids) {
+                CareerSnapshotService.forget(store, id);
+                store.db.update("""
+                        UPDATE agent_memory_item SET status='REJECTED',title='',content='',fact_meta_json='{}',
+                        evidence_ref_json='[]',rejected_reason_tag='USER_REMOVED',embedding_blob=NULL,track_id=NULL,
+                        pinned_core=0,valid_to=?,updated_at=? WHERE id=?
+                        """, at, at, id);
+            }
+            return ids.size();
+        });
+    }
+
     public int extract(long rev, long masterId) {
         return store.write(rev, () -> {
             if (!selector.canExtract(masterId)) throw new IllegalArgumentException("优化稿另存的母版不自动提炼事实，请从原始简历整理或手动确认经历");
@@ -174,10 +209,9 @@ public class AgentMemoryService {
         });
     }
 
-    /** 上传已完成后只读取本机解析的原文片段，绝不将 AI 改写内容直接升级为事实。 */
+    /** M3.5：母版原文已直接作为研判与定制的事实依据，不再在上传/同步时自动切碎成待确认卡片。 */
     public void onMasterParsed(long masterId, ParsedResumeDraftDto draft) {
-        if (!selector.canExtract(masterId)) return;
-        store.write(null, () -> propose(selector.requireSource(masterId), draft));
+        // intentionally no-op: keep original master intact without generating fragmented PROPOSED cards
     }
 
     private int propose(Source source, ParsedResumeDraftDto draft) {

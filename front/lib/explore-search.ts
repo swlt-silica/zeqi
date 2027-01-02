@@ -246,6 +246,7 @@ export interface DirectionCardDto {
 }
 
 export interface DirectionExploreResponse {
+  careerSource?: string | null
   overallSummary: string
   directions: DirectionCardDto[]
   resumeIncluded: boolean

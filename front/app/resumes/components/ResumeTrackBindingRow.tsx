@@ -43,15 +43,22 @@ export default function ResumeTrackBindingRow({
   onRemoveCustomTag,
 }: Props) {
   const [open, setOpen] = useState(false)
+  const [expandedAll, setExpandedAll] = useState(false)
   const [customInput, setCustomInput] = useState('')
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; placeAbove: boolean } | null>(null)
 
+  const MAX_VISIBLE_BOUND = 3
   const boundTracks = useMemo(
     () => tracks.filter((t) => t.resumeId === resumeId),
     [tracks, resumeId]
   )
+  const visibleBoundTracks = useMemo(
+    () => (expandedAll ? boundTracks : boundTracks.slice(0, MAX_VISIBLE_BOUND)),
+    [boundTracks, expandedAll]
+  )
+  const hiddenBoundCount = Math.max(0, boundTracks.length - visibleBoundTracks.length)
   const boundNameSet = useMemo(
     () => new Set(boundTracks.map((t) => t.name.trim().toLowerCase())),
     [boundTracks]
@@ -106,6 +113,7 @@ export default function ResumeTrackBindingRow({
 
   useEffect(() => {
     setOpen(false)
+    setExpandedAll(false)
     setCustomInput('')
   }, [resumeId])
 
@@ -132,8 +140,8 @@ export default function ResumeTrackBindingRow({
         <span>：</span>
       </span>
 
-      {/* 已真实绑定的求职方向彩色胶囊 */}
-      {boundTracks.map((track) => {
+      {/* 已真实绑定的求职方向彩色胶囊（超过 3 个默认折叠，避免多方向铺满首屏） */}
+      {visibleBoundTracks.map((track) => {
         const color = getTrackColorStyle(track.colorTag)
         const platformsText = (track.platforms || [])
           .map((code) => PLATFORM_SHORT_MAP[code] || code)
@@ -177,6 +185,25 @@ export default function ResumeTrackBindingRow({
           </span>
         )
       })}
+
+      {hiddenBoundCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpandedAll(true)}
+          className="inline-flex h-6 items-center rounded-lg border border-border/80 bg-muted/50 px-2 text-[11px] text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer"
+        >
+          +{hiddenBoundCount} 个方向
+        </button>
+      )}
+      {expandedAll && boundTracks.length > MAX_VISIBLE_BOUND && (
+        <button
+          type="button"
+          onClick={() => setExpandedAll(false)}
+          className="inline-flex h-6 items-center rounded-lg px-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        >
+          收起
+        </button>
+      )}
 
       {/* 历史/自定义补充备注标签（轻灰辅标，避免与真实方向混淆） */}
       {visibleCustomTags.map((tag) => (

@@ -1,113 +1,216 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookUser, Layers, RefreshCw, CheckCircle2 } from 'lucide-react'
+import { BookUser, History, Plus, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { API_BASE } from '@/lib/api'
-import { AUTH_CSRF_HEADER, AUTH_CSRF_VALUE } from '@/lib/auth'
-import { DossierPanel } from './DossierPanel'
-import { MemoryPanel } from './MemoryPanel'
-import { type Workspace, type Change, type Actions, type PromptTone } from './career'
+import { InfoTip } from '@/components/ui/tooltip'
+import {
+  FLOATING_SECONDARY_BTN_CLASS,
+  FloatingTabBar,
+  FloatingTopBar,
+  floatingTabButtonClass,
+} from '@/app/components/FloatingTopBar'
+import { AdvisorChatCore } from './AdvisorChatCore'
+import { AdvisorHistoryDrawer } from './AdvisorHistoryDrawer'
+import { useAdvisorSession } from './AdvisorSessionProvider'
+import { ProfileWorkspace } from './ProfileDrawer'
 
-const base = API_BASE + '/api/career'
-type Prompt = { title: string; message: string; change: Change; tone: PromptTone }
+export default function AdvisorPage() {
+  const {
+    brief,
+    sessionId,
+    messages,
+    streaming,
+    loadWorkbench,
+    openSession,
+    deleteSession,
+    startNewChat,
+    closeDrawer,
+  } = useAdvisorSession()
 
-export default function CareerPage() {
-  const [data, setData] = useState<Workspace | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [memory, setMemory] = useState(false)
-  const [pending, setPending] = useState(false)
-  const [prompt, setPrompt] = useState<Prompt | null>(null)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const seq = useRef(0)
-  const writing = useRef(false)
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const n = ++seq.current
+  const [activeTab, setActiveTab] = useState<'chat' | 'profile'>('chat')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [scrollAutoTrigger, setScrollAutoTrigger] = useState<string | null>(null)
+  const consumedUrlSessionRef = useRef<string | null>(null)
+
+  const clearUrlSessionParam = useCallback(() => {
     try {
-      const response = await fetch(base, { cache: 'no-store', signal })
-      if (!response.ok) throw new Error()
-      const view: Workspace = await response.json()
-      if (n === seq.current) { setData(view); setError('') }
-    } catch {
-      if (!signal?.aborted && n === seq.current) setError('未能读取本机职业资料，请检查服务后刷新。')
-    }
-  }, [])
-  useEffect(() => {
-    setMemory(new URLSearchParams(window.location.search).get('tab') === 'memory')
-    const request = new AbortController()
-    void load(request.signal)
-    return () => request.abort()
-  }, [load])
-  useEffect(() => {
-    if (!notice) return
-    const handle = window.setTimeout(() => setNotice(''), 3500)
-    return () => window.clearTimeout(handle)
-  }, [notice])
-
-  async function save({ path, method = 'POST', body, success }: Change) {
-    if (!data || writing.current) return false
-    writing.current = true
-    seq.current++
-    setBusy(true); setError(''); setNotice('')
-    try {
-      const res = await fetch(base + path + '?revision=' + data.revision, {
-        method, headers: { 'Content-Type': 'application/json', [AUTH_CSRF_HEADER]: AUTH_CSRF_VALUE },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      })
-      const result = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(res.status === 409 ? result.message || '资料已更新，请刷新后再操作。'
-          : res.status === 400 ? result.message || '请核对填写内容。' : '操作失败，请检查本机服务和解锁状态。')
-        return false
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('sessionId')) {
+        url.searchParams.delete('sessionId')
+        window.history.replaceState(null, '', url.pathname + url.search)
       }
-      await load()
-      setNotice(typeof result?.added === 'number'
-        ? result.added ? '已整理出 ' + result.added + ' 条待确认线索' : '没有找到新的可核对片段，可以直接手工记录。'
-        : success || '已保存')
-      return true
-    } catch {
-      setError('连接中断，请刷新核对本机资料。')
-      return false
-    } finally {
-      setBusy(false); writing.current = false
-    }
-  }
+    } catch {}
+  }, [])
 
-  const count = data?.entries.filter(e => e.status === 'PROPOSED').length ?? 0
-  const props: Actions | null = data && { data, busy, error, clearError: () => setError(''), save,
-    ask: (title, message, change, tone = 'info') => setPrompt({title,message,change,tone}) }
-  function go(toMemory: boolean, toPending = false) {
-    setMemory(toMemory); setPending(toPending)
-    window.history.replaceState(null, '', toMemory ? '/assistant?tab=memory' : '/assistant')
-  }
-  return <div className="mx-auto max-w-6xl space-y-6 pb-12">
-    <header className="flex flex-wrap items-center justify-between gap-4">
-      <div className="flex items-center gap-3">
-        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary"><BookUser size={21}/></span>
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">我的职业档案</h1>
-          <p className="text-xs text-muted-foreground">在本机整理求职方向和真实经历</p>
-        </div>
-      </div>
-      <nav aria-label="职业资料" className="flex rounded-xl border border-border bg-muted/70 p-1 text-sm">
-        {['职业档案','记忆与素材'].map((name, i) =>
-          <button key={name} onClick={() => go(Boolean(i))} aria-pressed={memory === Boolean(i)}
-            className={'flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition ' + (memory === Boolean(i) ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
-            {i === 0 ? <BookUser size={15}/> : <Layers size={15}/>}{name}
-            {i === 1 && count > 0 && <span className="rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary">{count}</span>}
-          </button>)}
-      </nav>
-    </header>
-    {error && <div role="alert" className="flex items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-card px-4 py-2 text-sm text-rose-700 dark:text-rose-400">{error}
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => void load()}><RefreshCw/>刷新资料</Button>
-    </div>}
-    {notice && !error && <div role="status" className="flex items-center gap-2 rounded-xl border border-primary/20 bg-card px-4 py-2.5 text-sm text-primary"><CheckCircle2 size={16}/>{notice}</div>}
-    {props ? (memory ? <MemoryPanel {...props} startPending={pending}/> : <DossierPanel {...props} openMemory={() => go(true, count > 0)}/>)
-      : !error && <p className="py-24 text-center text-sm text-muted-foreground">正在读取职业资料…</p>}
-    <ConfirmDialog open={!!prompt} title={prompt?.title || ''} description={prompt?.message}
-      tone={prompt?.tone ?? 'info'} loading={busy} confirmLabel="确认" onClose={() => setPrompt(null)}
-      onConfirm={async () => { if (prompt) await save(prompt.change); setPrompt(null) }}/>
-  </div>
+  const switchTab = useCallback((next: 'chat' | 'profile') => {
+    setActiveTab(next)
+    try {
+      const url = new URL(window.location.href)
+      if (next === 'profile') {
+        url.searchParams.set('view', 'profile')
+        url.searchParams.delete('tab')
+      } else {
+        url.searchParams.delete('view')
+        url.searchParams.delete('tab')
+      }
+      window.history.replaceState(null, '', url.pathname + url.search)
+    } catch {}
+  }, [])
+
+  useEffect(() => {
+    closeDrawer()
+    const syncFromLocation = () => {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('tab') === 'memory' || params.get('view') === 'profile') {
+        setActiveTab('profile')
+      }
+      const sid = params.get('sessionId')
+      if (sid && sid !== consumedUrlSessionRef.current) {
+        consumedUrlSessionRef.current = sid
+        void openSession(sid).then(ok => {
+          if (ok) {
+            setScrollAutoTrigger(sid)
+            setActiveTab('chat')
+          }
+        })
+      }
+    }
+    syncFromLocation()
+    window.addEventListener('popstate', syncFromLocation)
+    void loadWorkbench()
+    return () => window.removeEventListener('popstate', syncFromLocation)
+  }, [closeDrawer, loadWorkbench, openSession])
+
+  const inConversation = messages.length > 0 || streaming
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3.5">
+      <FloatingTopBar
+        className="shrink-0"
+        left={
+          <>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/12 dark:bg-primary/20 text-primary shadow-xs shrink-0">
+              <Sparkles className="h-[18px] w-[18px]" />
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className="text-[17px] font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight whitespace-nowrap">
+                择栖参谋
+              </h1>
+              <InfoTip
+                maxWidth={340}
+                content="基于你的本机简历、补充经历与本地岗位库提供挑岗、改简历与面试准备；所有个人资料仅存本机，外发前自动脱敏。如需隐藏对话入口或调整每日预算阈值，可前往「设置 → AI 策略」。"
+              />
+            </div>
+          </>
+        }
+        center={
+          <FloatingTabBar ariaLabel="择栖参谋视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
+              onClick={() => switchTab('chat')}
+              className={floatingTabButtonClass(activeTab === 'chat', 'primary')}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>参谋对话</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'profile'}
+              onClick={() => switchTab('profile')}
+              className={floatingTabButtonClass(activeTab === 'profile', 'primary')}
+            >
+              <BookUser className="h-3.5 w-3.5 shrink-0" />
+              <span>我的资料</span>
+              {(brief?.activeMemoryCount ?? 0) > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10.5px] font-bold tabular-nums ${
+                    activeTab === 'profile'
+                      ? 'bg-primary/15 text-primary'
+                      : 'bg-slate-200/70 dark:bg-white/10 text-muted-foreground'
+                  }`}
+                >
+                  {brief!.activeMemoryCount}
+                </span>
+              )}
+            </button>
+          </FloatingTabBar>
+        }
+        right={
+          activeTab === 'chat' ? (
+            <>
+              {inConversation && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    clearUrlSessionParam()
+                    startNewChat(false)
+                    setActiveTab('chat')
+                  }}
+                  className={`h-9 px-3 text-xs gap-1.5 ${FLOATING_SECONDARY_BTN_CLASS}`}
+                >
+                  <Plus className="h-3.5 w-3.5 text-primary" />
+                  <span>新对话</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label="历史对话"
+                onClick={() => setHistoryOpen(true)}
+                className={`h-9 px-3 text-xs gap-1.5 ${FLOATING_SECONDARY_BTN_CLASS}`}
+              >
+                <History className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>历史对话</span>
+                {(brief?.recentSessions?.length ?? 0) > 0 && (
+                  <span className="text-[11px] tabular-nums text-muted-foreground">{brief!.recentSessions.length}</span>
+                )}
+              </Button>
+            </>
+          ) : (
+            <span className="hidden xl:block h-9 w-[96px]" aria-hidden="true" />
+          )
+        }
+      />
+
+      {activeTab === 'chat' ? (
+        <AdvisorChatCore
+          mode="full"
+          onOpenProfile={() => switchTab('profile')}
+          scrollAutoTrigger={scrollAutoTrigger}
+        />
+      ) : (
+        <ProfileWorkspace onDataMutated={() => void loadWorkbench()} />
+      )}
+
+      <AdvisorHistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        sessions={brief?.recentSessions || []}
+        activeSessionId={sessionId}
+        onSelectSession={id => {
+          clearUrlSessionParam()
+          void openSession(id).then(ok => {
+            if (ok) {
+              setScrollAutoTrigger(id + ':' + Date.now())
+              setActiveTab('chat')
+            }
+          })
+        }}
+        onNewChat={() => {
+          clearUrlSessionParam()
+          startNewChat(false)
+          setActiveTab('chat')
+        }}
+        onDeleteSession={deleteSession}
+      />
+    </div>
+  )
 }

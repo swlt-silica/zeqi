@@ -15,8 +15,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -27,6 +30,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -104,7 +108,7 @@ public final class AiChatStreamClient {
             };
         }
 
-        static RequestCancelScope current() {
+        public static RequestCancelScope current() {
             return CURRENT.get();
         }
 
@@ -141,6 +145,8 @@ public final class AiChatStreamClient {
         EMPTY_RESPONSE
     }
 
+    public record RawToolCall(String id, String name, String arguments) {}
+
     public record StreamExecutionOutcome(
             OutcomeKind kind,
             int httpStatus,
@@ -164,13 +170,27 @@ public final class AiChatStreamClient {
             int sseErrorStatus,
             String sseErrorCode,
             String errorMessage,
-            Throwable cause
+            Throwable cause,
+            List<RawToolCall> toolCalls
     ) {
+        public StreamExecutionOutcome(
+                OutcomeKind kind, int httpStatus, String rawBody, String content, String modelUsed,
+                String requestId, long created, int promptTokens, int completionTokens, int totalTokens,
+                int cachedTokens, boolean usageKnown, long firstTokenMs, long firstContentMs, int reasoningChars,
+                long elapsedMs, String finishReason, boolean receivedMeaningfulDelta, TimeoutKind timeoutKind,
+                int sseErrorStatus, String sseErrorCode, String errorMessage, Throwable cause
+        ) {
+            this(kind, httpStatus, rawBody, content, modelUsed, requestId, created, promptTokens,
+                    completionTokens, totalTokens, cachedTokens, usageKnown, firstTokenMs, firstContentMs,
+                    reasoningChars, elapsedMs, finishReason, receivedMeaningfulDelta, timeoutKind,
+                    sseErrorStatus, sseErrorCode, errorMessage, cause, List.of());
+        }
+
         static StreamExecutionOutcome httpError(int status, String body, long elapsedMs) {
             return new StreamExecutionOutcome(
                     OutcomeKind.HTTP_ERROR, status, body, "", "", "", 0L,
                     -1, -1, -1, 0, false, -1L, -1L, 0, elapsedMs, "",
-                    false, null, -1, "", "", null
+                    false, null, -1, "", "", null, List.of()
             );
         }
 
@@ -178,7 +198,7 @@ public final class AiChatStreamClient {
             return new StreamExecutionOutcome(
                     OutcomeKind.INPLACE_JSON_SUCCESS, status, body, "", "", "", 0L,
                     -1, -1, -1, 0, false, -1L, -1L, 0, elapsedMs, "",
-                    true, null, -1, "", "", null
+                    true, null, -1, "", "", null, List.of()
             );
         }
 
@@ -248,6 +268,23 @@ public final class AiChatStreamClient {
             long idleTimeoutMs,
             LongSupplier nanoClock,
             RequestCancelScope cancelScope
+    ) {
+        return execute(client, endpoint, apiKey, customHeaders, payload, totalDeadlineNanos,
+                firstTokenTimeoutMs, idleTimeoutMs, nanoClock, cancelScope, null);
+    }
+
+    static StreamExecutionOutcome execute(
+            HttpClient client,
+            String endpoint,
+            String apiKey,
+            Map<String, String> customHeaders,
+            JSONObject payload,
+            long totalDeadlineNanos,
+            long firstTokenTimeoutMs,
+            long idleTimeoutMs,
+            LongSupplier nanoClock,
+            RequestCancelScope cancelScope,
+            Consumer<String> onContentDelta
     ) {
         LongSupplier clock = nanoClock != null ? nanoClock : System::nanoTime;
         long attemptStartNanos = clock.getAsLong();
@@ -373,7 +410,7 @@ public final class AiChatStreamClient {
                         Math.max(1L, System.currentTimeMillis() - startWallMs));
             }
             return read200Body(rawStream, activeStreamRef, contentType, attemptStartNanos, startWallMs,
-                    totalDeadlineNanos, effectiveFirstTokenMs, effectiveIdleMs, clock, cancelScope);
+                    totalDeadlineNanos, effectiveFirstTokenMs, effectiveIdleMs, clock, cancelScope, onContentDelta);
         } finally {
             closeQuietly(activeStreamRef.getAndSet(null));
             if (cancelScope != null) {
@@ -396,6 +433,23 @@ public final class AiChatStreamClient {
             long idleTimeoutMs,
             LongSupplier clock,
             RequestCancelScope cancelScope
+    ) {
+        return read200Body(rawStream, activeStreamRef, contentTypeLower, attemptStartNanos, startWallMs,
+                totalDeadlineNanos, firstTokenTimeoutMs, idleTimeoutMs, clock, cancelScope, null);
+    }
+
+    static StreamExecutionOutcome read200Body(
+            InputStream rawStream,
+            AtomicReference<InputStream> activeStreamRef,
+            String contentTypeLower,
+            long attemptStartNanos,
+            long startWallMs,
+            long totalDeadlineNanos,
+            long firstTokenTimeoutMs,
+            long idleTimeoutMs,
+            LongSupplier clock,
+            RequestCancelScope cancelScope,
+            Consumer<String> onContentDelta
     ) {
         long firstTokenTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(50L, firstTokenTimeoutMs));
         long idleTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(50L, idleTimeoutMs));
@@ -436,6 +490,8 @@ public final class AiChatStreamClient {
         }, pollIntervalMs, pollIntervalMs, TimeUnit.MILLISECONDS);
 
         StringBuilder contentBuilder = new StringBuilder();
+        Map<Integer, String[]> toolCallMeta = new TreeMap<>();
+        Map<Integer, StringBuilder> toolCallArgs = new TreeMap<>();
         String requestId = "";
         String modelUsed = "";
         long created = 0L;
@@ -638,6 +694,7 @@ public final class AiChatStreamClient {
 
                 String reasoningPart = extractReasoningDelta(delta);
                 String contentPart = extractContentDelta(delta);
+                JSONArray toolCallsDelta = delta.optJSONArray("tool_calls");
 
                 long nowNanos = clock.getAsLong();
                 long elapsedFromStartMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(nowNanos - attemptStartNanos));
@@ -651,7 +708,29 @@ public final class AiChatStreamClient {
                     if (firstContentMs < 0L) {
                         firstContentMs = elapsedFromStartMs;
                     }
+                    if (onContentDelta != null && toolCallMeta.isEmpty()) {
+                        try { onContentDelta.accept(contentPart); } catch (Exception ignore) {}
+                    }
                     meaningful = true;
+                }
+                if (toolCallsDelta != null && !toolCallsDelta.isEmpty()) {
+                    for (int ti = 0; ti < toolCallsDelta.length(); ti++) {
+                        JSONObject tc = toolCallsDelta.optJSONObject(ti);
+                        if (tc == null) continue;
+                        int idx = tc.optInt("index", ti);
+                        String[] meta = toolCallMeta.computeIfAbsent(idx, k -> new String[]{"", ""});
+                        StringBuilder args = toolCallArgs.computeIfAbsent(idx, k -> new StringBuilder());
+                        String tcId = tc.optString("id", "");
+                        if (!tcId.isBlank()) meta[0] = tcId.trim();
+                        JSONObject fn = tc.optJSONObject("function");
+                        if (fn != null) {
+                            String fnName = fn.optString("name", "");
+                            if (!fnName.isBlank()) meta[1] = meta[1].isEmpty() ? fnName.trim() : meta[1] + fnName;
+                            String fnArgs = fn.optString("arguments", "");
+                            if (!fnArgs.isEmpty()) args.append(fnArgs);
+                        }
+                        meaningful = true;
+                    }
                 }
                 if (meaningful) {
                     if (firstTokenMs < 0L) {
@@ -697,8 +776,10 @@ public final class AiChatStreamClient {
                         finishReason, true, null, -1, "", "服务商内容审核拦截，未能完整返回内容", null);
             }
 
-            // 正常 EOF 完整性校验：仅正常结束原因（stop/end_turn/completed）或收到 [DONE] 且无异常结束原因视为完整
+            // 正常 EOF 完整性校验：仅正常结束原因（stop/tool_calls/function_call/end_turn/completed）或收到 [DONE] 且无异常结束原因视为完整
             boolean completedNormally = "stop".equals(lowerFinish)
+                    || "tool_calls".equals(lowerFinish)
+                    || "function_call".equals(lowerFinish)
                     || "end_turn".equals(lowerFinish)
                     || "completed".equals(lowerFinish)
                     || (doneReceived && lowerFinish.isEmpty());
@@ -710,8 +791,18 @@ public final class AiChatStreamClient {
                         "AI 流式响应在正常结束前断开", null);
             }
 
+            List<RawToolCall> collectedTools = new ArrayList<>();
+            for (var entry : toolCallMeta.entrySet()) {
+                String[] meta = entry.getValue();
+                if (meta[1] != null && !meta[1].isBlank()) {
+                    String tcId = meta[0] != null && !meta[0].isBlank() ? meta[0] : ("call_" + entry.getKey());
+                    String args = toolCallArgs.containsKey(entry.getKey()) ? toolCallArgs.get(entry.getKey()).toString() : "{}";
+                    collectedTools.add(new RawToolCall(tcId, meta[1].trim(), args.isBlank() ? "{}" : args));
+                }
+            }
+
             String cleanedContent = AiService.stripThinkingBlocks(contentBuilder.toString());
-            if (cleanedContent.isBlank()) {
+            if (cleanedContent.isBlank() && collectedTools.isEmpty()) {
                 return StreamExecutionOutcome.failureWithUsage(OutcomeKind.EMPTY_RESPONSE, 200,
                         promptTokens, completionTokens, totalTokens, cachedTokens, usageKnown,
                         firstTokenMs, firstContentMs, reasoningChars, totalElapsedMs,
@@ -723,7 +814,7 @@ public final class AiChatStreamClient {
                     OutcomeKind.STREAM_SUCCESS, 200, "", cleanedContent, modelUsed, requestId, created,
                     promptTokens, completionTokens, totalTokens, cachedTokens, usageKnown,
                     firstTokenMs, firstContentMs, reasoningChars, totalElapsedMs, finishReason,
-                    receivedMeaningfulDelta.get(), null, -1, "", "", null
+                    receivedMeaningfulDelta.get(), null, -1, "", "", null, List.copyOf(collectedTools)
             );
         } catch (IOException ioe) {
             long totalElapsedMs = Math.max(1L, System.currentTimeMillis() - startWallMs);

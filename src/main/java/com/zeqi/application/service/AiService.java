@@ -1403,6 +1403,323 @@ public class AiService {
         return sendChatCompletion(AiScene.QUICK_ASSIST, systemPrompt, userPrompt, expectJson, timeoutSeconds);
     }
 
+    public record ToolCall(String id, String name, String argumentsJson) {}
+
+    public record ToolChatResult(
+            String content,
+            List<ToolCall> toolCalls,
+            String modelUsed,
+            String endpointUsed,
+            int promptTokens,
+            int completionTokens,
+            int totalTokens,
+            int cachedTokens,
+            long elapsedMs,
+            boolean toolCallsUnsupported
+    ) {}
+
+    /**
+     * M4 参谋专用多轮工具调用补全：复用 T-31 场景路由、代理指令、Ollama 免 Key、流式取消与用量记账。
+     * 当底层网关明确不支持 tools/tool_choice 时返回 toolCallsUnsupported=true，供上层平滑降级至 JSON 计划档。
+     */
+    public ToolChatResult sendToolChatCompletion(
+            AiScene scene,
+            List<JSONObject> messages,
+            JSONArray tools,
+            boolean expectJson,
+            int timeoutSeconds,
+            java.util.function.Consumer<String> onContentDelta
+    ) {
+        AiScene effectiveScene = scene != null ? scene : AiScene.AGENT_CHAT;
+        int effectiveTimeout = Math.max(15, timeoutSeconds > 0 ? timeoutSeconds : 90);
+        ResolvedAiRoute route = resolveSceneRouteOrLegacy(effectiveScene, "择栖参谋对话");
+        ResolvedAiTarget primary = route.primary();
+        ResolvedAiTarget fallback = route.fallback();
+        boolean hasFallback = fallback != null;
+
+        long totalBudgetMs = TimeUnit.SECONDS.toMillis(effectiveTimeout);
+        long totalDeadlineNanos = nanoClock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
+
+        if (route.skipPrimaryToFallback() && hasFallback) {
+            return invokeAndTrackToolChat(effectiveScene, fallback, messages, tools, expectJson, effectiveTimeout, totalDeadlineNanos, true, onContentDelta);
+        }
+        try {
+            return invokeAndTrackToolChat(effectiveScene, primary, messages, tools, expectJson, effectiveTimeout, totalDeadlineNanos, false, onContentDelta);
+        } catch (AiInvocationException firstErr) {
+            AiChatStreamClient.RequestCancelScope scope = AiChatStreamClient.RequestCancelScope.current();
+            if (!hasFallback || !firstErr.isRetryable()
+                    || (scope != null && (scope.isCancelled() || scope.isShutdownAborted()))
+                    || Thread.currentThread().isInterrupted()) {
+                throw firstErr;
+            }
+            int remainingSec = remainingTimeoutSeconds(totalDeadlineNanos, effectiveTimeout);
+            if (remainingSec < 8) throw firstErr;
+            log.warn("场景 {} 主模型 {} 工具对话失败({})，切换备用模型 {}", effectiveScene, primary.providerId(), firstErr.getErrorCode(), fallback.providerId());
+            return invokeAndTrackToolChat(effectiveScene, fallback, messages, tools, expectJson, remainingSec, totalDeadlineNanos, true, onContentDelta);
+        }
+    }
+
+    private ToolChatResult invokeAndTrackToolChat(
+            AiScene scene,
+            ResolvedAiTarget target,
+            List<JSONObject> messages,
+            JSONArray tools,
+            boolean expectJson,
+            int timeoutSec,
+            long deadlineNanos,
+            boolean fallbackUsed,
+            java.util.function.Consumer<String> onContentDelta
+    ) {
+        long startMs = System.currentTimeMillis();
+        String endpoint = buildChatCompletionsEndpoint(target.baseUrl());
+        String apiKey = target.apiKey() != null ? target.apiKey().trim() : "";
+        String model = target.model().trim();
+        boolean allowBlankKey = target.allowsBlankKey() || AiRouteResolverService.isBlankKeyAllowedByUrl(target.baseUrl());
+        if (apiKey.isEmpty() && !allowBlankKey) {
+            throw new IllegalStateException("缺少必要配置: API_KEY");
+        }
+        boolean includeTools = tools != null && !tools.isEmpty();
+        // 兼容仅支持 /v1/responses 协议的端点/模型（如 Codex 中转）：带 tools 直接交由 Tier 2/3 降级，纯文本直接复用已支持 Responses API 的链路
+        if (shouldPreferResponsesEndpoint(target.baseUrl(), model)) {
+            if (includeTools) {
+                log.info("模型 {} 优先走 Responses API，跳过 /chat/completions tool_calls 交由参谋自动降级", model);
+                return new ToolChatResult("", List.of(), model, buildResponsesEndpoint(target.baseUrl()), -1, -1, -1, 0,
+                        Math.max(1L, System.currentTimeMillis() - startMs), true);
+            }
+            return delegateToolChatToStandardChat(scene, target, messages, expectJson, timeoutSec, deadlineNanos, fallbackUsed, onContentDelta);
+        }
+        boolean useStream = shouldUseStreamingForTarget(target);
+        boolean includeStreamOptions = useStream;
+        boolean includeTemperature = !isRestrictedParameterModel(model);
+        boolean includeResponseFormat = expectJson && !includeTools && !isRestrictedParameterModel(model);
+        String currentEffort = normalizeReasoningEffort(target.reasoningEffort());
+
+        try {
+            HttpClient client = buildHttpClient(URI.create(endpoint), target.proxyDirective(), Math.max(10, timeoutSec));
+            for (int attempt = 0; attempt < 4; attempt++) {
+                JSONObject payload = new JSONObject();
+                payload.put("model", model);
+                JSONArray msgArr = new JSONArray();
+                if (messages != null) {
+                    for (JSONObject m : messages) if (m != null) msgArr.put(m);
+                }
+                payload.put("messages", msgArr);
+                if (includeTools) {
+                    payload.put("tools", tools);
+                    payload.put("tool_choice", "auto");
+                }
+                if (includeTemperature) {
+                    payload.put("temperature", includeTools || expectJson ? 0.2 : 0.4);
+                }
+                if (includeResponseFormat) {
+                    payload.put("response_format", new JSONObject().put("type", "json_object"));
+                }
+                if (currentEffort != null) {
+                    payload.put("reasoning_effort", currentEffort);
+                }
+                if (useStream) {
+                    payload.put("stream", true);
+                    if (includeStreamOptions) {
+                        payload.put("stream_options", new JSONObject().put("include_usage", true));
+                    }
+                }
+
+                long firstTokenMs = Math.min(TimeUnit.SECONDS.toMillis(Math.max(15, timeoutSec)), 60_000L);
+                long idleMs = 45_000L;
+                AiChatStreamClient.StreamExecutionOutcome outcome = AiChatStreamClient.execute(
+                        client, endpoint, apiKey, target.customHeaders(), payload, deadlineNanos,
+                        firstTokenMs, idleMs, nanoClock, AiChatStreamClient.RequestCancelScope.current(),
+                        useStream ? onContentDelta : null
+                );
+
+                if (outcome.kind() == AiChatStreamClient.OutcomeKind.STREAM_SUCCESS) {
+                    List<ToolCall> calls = outcome.toolCalls().stream()
+                            .map(tc -> new ToolCall(tc.id(), tc.name(), tc.arguments())).toList();
+                    String resolvedModel = firstNonBlank(outcome.modelUsed(), model);
+                    AiChatResult usageCarrier = new AiChatResult(outcome.content(), resolvedModel, endpoint,
+                            outcome.promptTokens(), outcome.completionTokens(), outcome.totalTokens(),
+                            outcome.elapsedMs(), currentEffort, false, List.of(), null, outcome.cachedTokens());
+                    recordHealthSuccess(target.providerId());
+                    recordUsageSuccess(scene, target, usageCarrier, fallbackUsed);
+                    return new ToolChatResult(outcome.content(), calls, resolvedModel, endpoint,
+                            outcome.promptTokens(), outcome.completionTokens(), outcome.totalTokens(),
+                            outcome.cachedTokens(), outcome.elapsedMs(), false);
+                }
+                if (outcome.kind() == AiChatStreamClient.OutcomeKind.INPLACE_JSON_SUCCESS) {
+                    ToolChatResult parsed = parseInPlaceToolJson(outcome.rawBody(), endpoint, model, startMs);
+                    if (onContentDelta != null && parsed.toolCalls().isEmpty() && !parsed.content().isBlank()) {
+                        try { onContentDelta.accept(parsed.content()); } catch (Exception ignore) {}
+                    }
+                    AiChatResult usageCarrier = new AiChatResult(parsed.content(), parsed.modelUsed(), endpoint,
+                            parsed.promptTokens(), parsed.completionTokens(), parsed.totalTokens(),
+                            parsed.elapsedMs(), currentEffort, false, List.of(), null, parsed.cachedTokens());
+                    recordHealthSuccess(target.providerId());
+                    recordUsageSuccess(scene, target, usageCarrier, fallbackUsed);
+                    return parsed;
+                }
+                if (outcome.kind() == AiChatStreamClient.OutcomeKind.CANCELLED) {
+                    throw new AiInvocationException(-1, "CANCELLED", false, false, target.providerId(), model, "用户已取消", outcome.cause());
+                }
+                if (outcome.kind() == AiChatStreamClient.OutcomeKind.HTTP_ERROR) {
+                    int st = outcome.httpStatus();
+                    String errBody = outcome.rawBody() != null ? outcome.rawBody() : "";
+                    if (shouldTryFallbackEndpoint(st, errBody)) {
+                        if (includeTools) {
+                            log.info("端点 {} 返回 HTTP {}（仅支持 Responses 或不支持 chat/completions 工具调用），交由参谋自动降级", endpoint, st);
+                            return new ToolChatResult("", List.of(), model, endpoint, -1, -1, -1, 0,
+                                    Math.max(1L, System.currentTimeMillis() - startMs), true);
+                        }
+                        return delegateToolChatToStandardChat(scene, target, messages, expectJson, timeoutSec, deadlineNanos, fallbackUsed, onContentDelta);
+                    }
+                    if ((st == 400 || st == 422 || st == 501) && includeTools && isToolCallingUnsupportedError(errBody)) {
+                        log.info("模型 {} 端点暂不支持原生 tool_calls，交由参谋运行时自动降级至 JSON 计划模式", model);
+                        return new ToolChatResult("", List.of(), model, endpoint, -1, -1, -1, 0,
+                                Math.max(1L, System.currentTimeMillis() - startMs), true);
+                    }
+                    if ((st == 400 || st == 422) && useStream && includeStreamOptions && isStreamOptionsError(errBody)) {
+                        includeStreamOptions = false;
+                        continue;
+                    }
+                    if ((st == 400 || st == 422) && useStream && isStreamingUnsupportedError(errBody)) {
+                        useStream = false;
+                        includeStreamOptions = false;
+                        continue;
+                    }
+                    if ((st == 400 || st == 422) && currentEffort != null && isReasoningEffortError(errBody)) {
+                        currentEffort = null;
+                        continue;
+                    }
+                    if ((st == 400 || st == 422) && includeResponseFormat && isResponseFormatError(errBody)) {
+                        includeResponseFormat = false;
+                        continue;
+                    }
+                    if ((st == 400 || st == 422) && includeTemperature && isTemperatureError(errBody)) {
+                        includeTemperature = false;
+                        continue;
+                    }
+                    AiInvocationException httpEx = buildHttpInvocationException(st, errBody, apiKey, target.customHeaders(), target.providerId(), model, "参谋对话请求失败");
+                    recordHealthFailure(target.providerId(), httpEx.isQuotaExhausted(), httpEx.isRetryable(), httpEx.getErrorCode());
+                    recordUsageFailure(scene, target, Math.max(1L, System.currentTimeMillis() - startMs), fallbackUsed, httpEx);
+                    throw httpEx;
+                }
+                AiInvocationException err = new AiInvocationException(
+                        outcome.httpStatus(), outcome.kind().name(), !outcome.receivedMeaningfulDelta(), false,
+                        target.providerId(), model,
+                        firstNonBlank(sanitizeDiagnosticText(outcome.errorMessage(), apiKey, target.customHeaders(), 200), "参谋请求失败"),
+                        outcome.cause(), outcome.promptTokens(), outcome.completionTokens(), outcome.totalTokens(),
+                        outcome.cachedTokens(), outcome.usageKnown()
+                );
+                if (!"CANCELLED".equals(err.getErrorCode()) && !"INTERRUPTED".equals(err.getErrorCode())) {
+                    recordHealthFailure(target.providerId(), err.isQuotaExhausted(), err.isRetryable(), err.getErrorCode());
+                }
+                recordUsageFailure(scene, target, Math.max(1L, System.currentTimeMillis() - startMs), fallbackUsed, err);
+                throw err;
+            }
+            throw new AiInvocationException(-1, "COMPAT_EXHAUSTED", false, false, target.providerId(), model, "参谋模型参数兼容重试已耗尽", null);
+        } catch (AiInvocationException | IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            AiInvocationException ex = classifyExceptionToInvocation(e, apiKey, target.customHeaders(), target.providerId(), model, "参谋对话调用失败");
+            recordHealthFailure(target.providerId(), ex.isQuotaExhausted(), ex.isRetryable(), ex.getErrorCode());
+            recordUsageFailure(scene, target, Math.max(1L, System.currentTimeMillis() - startMs), fallbackUsed, ex);
+            throw ex;
+        }
+    }
+
+    private ToolChatResult delegateToolChatToStandardChat(
+            AiScene scene,
+            ResolvedAiTarget target,
+            List<JSONObject> messages,
+            boolean expectJson,
+            int timeoutSec,
+            long deadlineNanos,
+            boolean fallbackUsed,
+            java.util.function.Consumer<String> onContentDelta
+    ) {
+        StringBuilder sys = new StringBuilder();
+        StringBuilder user = new StringBuilder();
+        if (messages != null) {
+            for (JSONObject m : messages) {
+                if (m == null) continue;
+                String role = m.optString("role", "user");
+                String content = m.optString("content", "");
+                if (content.isBlank()) continue;
+                if ("system".equals(role)) {
+                    if (!sys.isEmpty()) sys.append("\n\n");
+                    sys.append(content);
+                } else {
+                    if (!user.isEmpty()) user.append("\n\n");
+                    if ("assistant".equals(role)) user.append("[上一轮回复]\n");
+                    user.append(content);
+                }
+            }
+        }
+        AiChatResult res = invokeAndTrackChat(scene, target, sys.toString(), user.toString(), expectJson, timeoutSec, deadlineNanos, fallbackUsed);
+        if (onContentDelta != null && res.content() != null && !res.content().isBlank()) {
+            try { onContentDelta.accept(res.content()); } catch (Exception ignore) {}
+        }
+        return new ToolChatResult(
+                res.content() != null ? res.content() : "",
+                List.of(),
+                res.modelUsed(),
+                res.endpointUsed(),
+                res.promptTokens(),
+                res.completionTokens(),
+                res.totalTokens(),
+                res.cachedTokens(),
+                res.elapsedMs(),
+                false
+        );
+    }
+
+    private static boolean isToolCallingUnsupportedError(String errBody) {
+        if (errBody == null || errBody.isBlank()) return false;
+        String lower = errBody.toLowerCase(Locale.ROOT);
+        return (lower.contains("tool") || lower.contains("function"))
+                && (lower.contains("not support") || lower.contains("unsupported") || lower.contains("does not support")
+                    || lower.contains("unknown field") || lower.contains("invalid parameter") || lower.contains("unrecognized"));
+    }
+
+    private static ToolChatResult parseInPlaceToolJson(String body, String endpoint, String fallbackModel, long startMs) {
+        JSONObject root = new JSONObject(body);
+        String resolvedModel = firstNonBlank(root.optString("model", ""), fallbackModel);
+        int promptTokens = -1, completionTokens = -1, totalTokens = -1, cachedTokens = 0;
+        JSONObject usage = root.optJSONObject("usage");
+        if (usage != null) {
+            promptTokens = usage.optInt("prompt_tokens", usage.optInt("input_tokens", -1));
+            completionTokens = usage.optInt("completion_tokens", usage.optInt("output_tokens", -1));
+            totalTokens = usage.optInt("total_tokens", -1);
+            if (totalTokens < 0 && promptTokens >= 0 && completionTokens >= 0) totalTokens = promptTokens + completionTokens;
+            cachedTokens = extractCachedTokens(usage);
+        }
+        String content = "";
+        List<ToolCall> calls = new ArrayList<>();
+        JSONArray choices = root.optJSONArray("choices");
+        if (choices != null && !choices.isEmpty()) {
+            JSONObject msg = choices.optJSONObject(0) != null ? choices.optJSONObject(0).optJSONObject("message") : null;
+            if (msg != null) {
+                content = stripThinkingBlocks(msg.optString("content", ""));
+                JSONArray tcArr = msg.optJSONArray("tool_calls");
+                if (tcArr != null) {
+                    for (int i = 0; i < tcArr.length(); i++) {
+                        JSONObject tc = tcArr.optJSONObject(i);
+                        if (tc == null) continue;
+                        JSONObject fn = tc.optJSONObject("function");
+                        if (fn == null) continue;
+                        String name = fn.optString("name", "").trim();
+                        if (name.isEmpty()) continue;
+                        String id = firstNonBlank(tc.optString("id", ""), "call_" + i);
+                        String args = fn.optString("arguments", "{}");
+                        calls.add(new ToolCall(id, name, args.isBlank() ? "{}" : args));
+                    }
+                }
+            }
+        }
+        return new ToolChatResult(content, List.copyOf(calls), resolvedModel, endpoint,
+                promptTokens, completionTokens, totalTokens, cachedTokens,
+                Math.max(1L, System.currentTimeMillis() - startMs), false);
+    }
+
     /**
      * 按语义场景路由执行对话补全：统一 deadlineNanos、健康冷却跳过、单跳安全兜底与逐次落账。
      */

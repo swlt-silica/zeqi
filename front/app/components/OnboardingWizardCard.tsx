@@ -22,6 +22,7 @@ import {
   useCityDistrictOptions,
 } from '@/app/components/CityDistrictPicker'
 import { usePrivacy } from '@/app/components/PrivacyProvider'
+import { useAdvisorSession } from '@/app/assistant/AdvisorSessionProvider'
 import { API_BASE } from '@/lib/api'
 import { copyFreshText } from '@/lib/copy-fresh-text'
 import { exportTextFile } from '@/lib/file-export'
@@ -240,6 +241,7 @@ export default function OnboardingWizardCard({
   onClose,
 }: Props) {
   const { privacyMode } = usePrivacy()
+  const { advisorEnabled } = useAdvisorSession()
   const [step, setStepState] = useState<number>(() => Math.min(5, Math.max(1, initialStep || 1)))
   const setStep = useCallback(
     (next: number) => {
@@ -1031,7 +1033,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
   const handleSaveAiAndNext = async () => {
     const keyAction = resolveStep1KeyAction()
     if (!baseUrl.trim() || !model.trim() || (keyAction === 'REPLACE' && !apiKey.trim())) {
-      setStep1Notice({ ok: false, text: '请填写完整的接口地址、API Key 与模型名，或点击「暂不配置，0-Key 跳过」' })
+      setStep1Notice({ ok: false, text: '请填写完整的接口地址、API Key 与模型名，或点击「暂不配置，先用本机免费模式」' })
       return
     }
     if (keyAction === 'REPLACE' && apiKey.includes('****')) {
@@ -1712,7 +1714,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                 <span className="text-[11px] font-normal text-muted-foreground">（可选）</span>
               </h3>
               <p className="text-xs text-muted-foreground">
-                不配也能正常联网抓 7 大平台、看同城薪资、10 维打分并推高分岗到手机；配置 API 仅用于 AI 深度背调与逐岗改简历。
+                不配 AI 也能正常联网抓 7 大平台、看同城薪资、10 维打分并推高分岗，还能让「择栖参谋」免费帮你按规则挑岗位；配置 AI 后，可进一步一岗一策零编造改简历、联网背调公司、贴 HR 截图提炼情报、准备面试与复盘。
               </p>
             </div>
             {aiConfigured && !aiDirty && (
@@ -1746,7 +1748,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                   <span className="font-medium text-foreground">一句话分清：</span>
                   平时用的豆包 / DeepSeek 网页版就像“堂食”，择栖没法直接拿网页账号去点；这里的
                   <span className="font-medium text-foreground"> API Key </span>
-                  相当于官网给择栖发的“按次取餐码”（通常充 5–10 元就能按需分析几十到上百个岗，无需买月卡）。暂时不想折腾，直接点下方「暂不配置，0-Key 跳过」即可照常联网抓岗与打分。
+                  相当于官网给择栖发的“按次取餐码”（通常充 5–10 元就能按需分析几十到上百个岗，无需买月卡）。暂时不想折腾，直接点下方「暂不配置，先用本机免费模式」即可照常联网抓岗与打分。
                 </p>
 
                 <div className="space-y-1.5">
@@ -1771,7 +1773,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                     ))}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    小提示：通义千问、豆包（火山方舟）、智谱 GLM 支持原生联网查公司口碑；豆包（火山方舟）创建 Key 后需先在控制台「开通管理」里点开通对应模型。
+                    小提示：通义千问、豆包（火山方舟）、智谱 GLM 支持原生联网查公司口碑；若选用支持识图的模型，后续还能在岗位详情直接粘贴 HR 聊天截图自动提炼作息与薪资条款（图片无法自动打码，发送前请先遮挡隐私信息）。豆包（火山方舟）创建 Key 后需先在控制台「开通管理」里点开通对应模型。
                   </p>
                 </div>
 
@@ -2013,7 +2015,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                   }}
                   className="text-xs font-medium text-muted-foreground hover:text-foreground px-2 py-1 cursor-pointer"
                 >
-                  暂不配置，0-Key 跳过 →
+                  暂不配置，先用本机免费模式 →
                 </button>
               )}
             </div>
@@ -2056,7 +2058,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
               <span>登录招聘平台与同步</span>
               <InfoTip
                 maxWidth={340}
-                content="严格单向只读（平台 → 择栖），绝不反向修改平台账号；已调权重与本地母版简历不会被覆盖。Boss直聘、智联招聘、猎聘、51job、外聘网、广西人才网等已登录平台均支持按能力只读同步自选方向与在线简历。"
+                content="严格单向只读（平台 → 择栖），绝不反向修改平台账号；已调权重与「我的简历」不会被覆盖。Boss直聘、智联招聘、猎聘、51job、外聘网、广西人才网等已登录平台均支持按能力只读同步自选方向与在线简历。"
               />
             </h3>
             <p className="text-xs text-muted-foreground">
@@ -2434,7 +2436,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                     </div>
                   ) : (
                     <span className="rounded-full bg-slate-100 dark:bg-white/10 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                      仅本机整理 · 0-Key
+                      仅本机整理（免费模式）
                     </span>
                   )}
                 </div>
@@ -2722,7 +2724,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
                       ? `AI 定向提取${selectedSmartFillResult.modelUsed ? ` · ${selectedSmartFillResult.modelUsed}` : ''}${
                           fallbackCount > 0 ? ` · 含 ${fallbackCount} 项规则兜底` : ''
                         }`
-                      : '0-Key 本地规则匹配'}
+                      : '本机规则匹配'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -3282,7 +3284,7 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
             <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.02] p-3 space-y-1">
               <div className="text-[11px] text-muted-foreground">大模型</div>
               <div className="font-semibold text-foreground truncate">
-                {effectiveUseAi ? model || '已配置' : '0-Key 模式'}
+                {effectiveUseAi ? model || '已配置' : '本机免费模式'}
               </div>
             </div>
             <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.02] p-3 space-y-1">
@@ -3752,6 +3754,34 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
             </div>
           )}
 
+          {advisorEnabled ? (
+            <div className="rounded-xl border border-border/80 bg-muted/25 px-3.5 py-3 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span>接下来怎么用最省事（3 件事）</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11.5px] leading-5 text-muted-foreground">
+                <div>
+                  <span className="font-semibold text-foreground">1. 择栖参谋：</span>
+                  不配 AI 也能免费挑岗；配好模型后支持一岗一策零编造改简历，确认过的真实经历可在「我的资料」复用。
+                </div>
+                <div>
+                  <span className="font-semibold text-foreground">2. 随时「问参谋」/ Alt+K：</span>
+                  看岗位详情、面试与 Offer、简历或查公司时原位提问，可 Ctrl+V 粘贴 HR 截图确认入档（图片无法自动打码，发送前请遮挡隐私）。
+                </div>
+                <div>
+                  <span className="font-semibold text-foreground">3. 可控与隐私：</span>
+                  可在「设置 → AI 策略」随时关闭参谋或设每日预算上限；任意页面按 Alt+P 一键隐私打码。
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border/80 bg-muted/25 px-3.5 py-2.5 text-[11.5px] leading-5 text-muted-foreground">
+              <span className="font-semibold text-foreground">可控与隐私：</span>
+              当前已关闭择栖参谋，如需恢复可随时前往「设置 → AI 策略」开启并设置每日预算上限；任意页面按 Alt+P 可一键隐私打码。
+            </div>
+          )}
+
           <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-white/[0.07]">
             {confirmingCloseWithTask && hasPendingTask && (
               <div
@@ -3794,22 +3824,43 @@ function formatMatchSourceBadge(source?: string | null): { label: string; cls: s
               <Button type="button" size="sm" variant="ghost" onClick={() => setStep(4)} className="h-8 rounded-full text-xs">
                 ← 上一步
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  if (hasPendingTask && !confirmingCloseWithTask) {
-                    setConfirmingCloseWithTask(true)
-                    return
-                  }
-                  setConfirmingCloseWithTask(false)
-                  onClose()
-                }}
-                className="h-8 rounded-full px-3.5 text-xs"
-              >
-                {hasServerTrackedTask ? '完成并后台继续' : '完成并收起'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {advisorEnabled && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    asChild
+                    className="h-8 rounded-full px-3.5 text-xs border-primary/35 text-primary hover:bg-primary/[0.06]"
+                  >
+                    <Link
+                      href="/assistant"
+                      onClick={() => {
+                        if (mode === 'modal') onClose()
+                      }}
+                    >
+                      <Sparkles className="mr-1 h-3.5 w-3.5" />
+                      去择栖参谋
+                    </Link>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (hasPendingTask && !confirmingCloseWithTask) {
+                      setConfirmingCloseWithTask(true)
+                      return
+                    }
+                    setConfirmingCloseWithTask(false)
+                    onClose()
+                  }}
+                  className="h-8 rounded-full px-3.5 text-xs"
+                >
+                  {hasServerTrackedTask ? '完成并后台继续' : '完成并收起'}
+                </Button>
+              </div>
             </div>
           </div>
         </div>

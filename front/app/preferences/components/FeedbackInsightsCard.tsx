@@ -155,7 +155,7 @@ export default function FeedbackInsightsCard({
             </div>
             <p className="text-xs text-muted-foreground mt-0.5 truncate">
               {totalCount === 0
-                ? '在岗位列表或 AI 参谋中忽略/拉黑岗位时顺手点选原因，这里会为你归纳常拒特征并生成透明可解释的筛选调优建议。'
+                ? '在岗位列表或深度研判中忽略/拉黑岗位时顺手点选原因，这里会为你归纳常拒特征并生成透明可解释的筛选调优建议。'
                 : `累计记录 ${totalCount} 次筛选反馈（忽略 ${insights?.ignoreCount ?? 0} / 拉黑 ${insights?.blacklistCount ?? 0}${unclassifiedCount > 0 ? ` · 未标原因 ${unclassifiedCount}` : ''}）${topReason ? `，首要明确原因：${topReason.label}（${topReason.count} 次）` : ''}`}
             </p>
           </div>

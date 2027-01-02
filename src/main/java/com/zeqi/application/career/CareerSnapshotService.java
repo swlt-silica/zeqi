@@ -37,13 +37,16 @@ public class CareerSnapshotService {
         return store.write(rev, () -> capture("MANUAL_BACKUP", "手动保存"));
     }
 
-    private String capture(String type, String summary) {
+    String capture(String type, String summary) {
         var items = store.db.queryForList("SELECT " + FIELDS + " FROM agent_memory_item WHERE status <> 'REJECTED'");
+        var backup=new Backup(1,dossiers.current(),items);
+        if (CareerPrivacy.sensitive(store.json.valueToTree(backup)))
+            throw new IllegalArgumentException("资料中可能包含凭证或本机路径，请移除后再备份");
         String id = UUID.randomUUID().toString();
         store.db.update("""
                 INSERT INTO agent_memory_snapshot(id,trigger_type,summary,snapshot_json,item_count,created_at)
                 VALUES (?,?,?,?,?,?)
-                """, id, type, summary, store.encode(new Backup(1, dossiers.current(), items)), items.size(), now());
+                """, id, type, summary, store.encode(backup), items.size(), now());
         store.db.update("""
                 DELETE FROM agent_memory_snapshot WHERE id IN (
                     SELECT id FROM agent_memory_snapshot WHERE trigger_type <> 'MANUAL_BACKUP'

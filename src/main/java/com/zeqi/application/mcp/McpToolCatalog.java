@@ -293,7 +293,7 @@ public class McpToolCatalog {
                                 "job_id", prop("integer", "可选，平台内岗位 ID"),
                                 "job_key", prop("string", "可选，平台内 job_key"),
                                 "source_type", enumProp("情报来源类型，默认 USER_INVESTIGATION",
-                                        List.of("HR_CHAT", "INTERVIEW_ROUND_1", "INTERVIEW_ROUND_2", "INTERVIEW_HR", "OFFER_TERMS", "USER_INVESTIGATION")),
+                                        List.of("HR_CHAT", "INTERVIEW_ROUND_1", "INTERVIEW_ROUND_2", "INTERVIEW_ROUND_3", "INTERVIEW_HR", "OFFER_TERMS", "USER_INVESTIGATION")),
                                 "title", prop("string", "简短标题，系统自动加 [MCP] 来源前缀"),
                                 "content", prop("string", "情报正文或外部背调摘要（最多 3000 字）"),
                                 "structured_facts", objSchema(

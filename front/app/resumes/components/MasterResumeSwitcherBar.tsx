@@ -213,13 +213,13 @@ export default function MasterResumeSwitcherBar({
           <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground mr-1 shrink-0 select-none">
               <FileText className="h-3 w-3 opacity-75" />
-              <span>本地母版</span>
+              <span>本地简历</span>
               <span className="tabular-nums opacity-75">({localMasters.length})</span>
             </span>
 
             <div
               role="tablist"
-              aria-label="本地简历母版"
+              aria-label="本地简历列表"
               className="flex flex-wrap items-center gap-1.5 min-w-0"
             >
               {visibleLocalMasters.map((r) => {
@@ -250,7 +250,7 @@ export default function MasterResumeSwitcherBar({
                     </span>
                     {isActive && (
                       <span
-                        title="全局默认母版"
+                        title="全局默认简历"
                         className="inline-flex items-center gap-0.5 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary shrink-0 leading-none"
                       >
                         <Star className="h-2.5 w-2.5 fill-current" />
@@ -313,7 +313,7 @@ export default function MasterResumeSwitcherBar({
                         ref={searchInputRef}
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="搜索母版名称、平台或格式..."
+                        placeholder="搜索简历名称、平台或格式..."
                         className="h-8 w-full rounded-lg border border-border bg-muted/40 pl-8 pr-2.5 text-xs text-foreground outline-none focus:border-primary focus:bg-card"
                       />
                     </div>
@@ -325,7 +325,7 @@ export default function MasterResumeSwitcherBar({
                           {filteredLocal.length > 0 && (
                             <div className="space-y-0.5">
                               <div className="px-2 py-0.5 text-[10.5px] font-semibold text-muted-foreground">
-                                本地母版 ({filteredLocal.length})
+                                本地简历 ({filteredLocal.length})
                               </div>
                               {filteredLocal.map((r) => {
                                 const isSelected = r.id === selectedId

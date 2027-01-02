@@ -1,4 +1,6 @@
-"use client"
+'use client'
+
+import { CareerSource } from '@/app/components/CareerSource'
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
@@ -10,6 +12,11 @@ import { getPlatformDescriptor, type PlatformId } from "@/lib/platforms"
 import { usePrivacy } from "@/app/components/PrivacyProvider"
 import { useAiActionConfirm } from "@/app/components/useAiActionConfirm"
 import Radar10DimChart from "./Radar10DimChart"
+import {
+  getInterviewRoundMeta,
+  listSavedInterviewRounds,
+  type InterviewRoundType,
+} from "@/lib/interview-rounds"
 import CompanyResearchSection, { type SavedCompanyNotes } from "./CompanyResearchSection"
 import ApplicationTrackerBar, { type ApplicationTracker } from "./ApplicationTrackerBar"
 import { ScoreDiffBanner, type ScoreDiff } from "./JobIntelPanel"
@@ -151,6 +158,14 @@ export type WeaknessDefense = {
 }
 
 export type InterviewPrepPack = {
+  roundType?: InterviewRoundType | string
+  roundLabel?: string
+  roundStrategyTip?: string | null
+  customFocusNote?: string | null
+  careerSource?: string | null
+  sourceIntelCount?: number | null
+  sourceIntelInputHash?: string | null
+  intelUpdatedAfterPrep?: boolean
   generatedAt?: string
   stale?: boolean
   modelUsed?: string
@@ -162,6 +177,7 @@ export type InterviewPrepPack = {
   reverseQuestions?: InterviewQuestionItem[]
   salaryNegotiationScript?: string
   markdownBrief?: string
+  roundPacks?: Partial<Record<InterviewRoundType, InterviewPrepPack>> | null
 }
 
 export type ResumeRewriteItem = {
@@ -204,6 +220,7 @@ export type ResumeTailorPack = {
 }
 
 export type AiSignals = {
+  careerSource?: string | null
   actionVerdict?: "GO" | "VERIFY" | "BACKUP" | "SKIP" | string
   actionVerdictLabel?: string
   jobArchetype?: string
@@ -340,6 +357,16 @@ function providerLabel(provider?: string) {
   return "纯本地模式"
 }
 
+function markInterviewPrepStale(pack?: InterviewPrepPack | null): InterviewPrepPack | null | undefined {
+  if (!pack) return pack
+  const nextRounds = pack.roundPacks
+    ? Object.fromEntries(
+        Object.entries(pack.roundPacks).map(([k, v]) => [k, v ? { ...v, stale: true } : v])
+      )
+    : pack.roundPacks
+  return { ...pack, stale: true, roundPacks: nextRounds }
+}
+
 export function withSavedCompanyNotes(report: AiDeepReport, notes: SavedCompanyNotes): AiDeepReport {
   const stale = notes.staleReportsMarked > 0
   return {
@@ -347,7 +374,7 @@ export function withSavedCompanyNotes(report: AiDeepReport, notes: SavedCompanyN
     companyUserNotes: notes.userNotes,
     companyUserNotesUpdatedAt: notes.updatedAt,
     summary: stale && report.summary ? { ...report.summary, stale: true } : report.summary,
-    interviewPrep: stale && report.interviewPrep ? { ...report.interviewPrep, stale: true } : report.interviewPrep,
+    interviewPrep: stale ? markInterviewPrepStale(report.interviewPrep) : report.interviewPrep,
     resumeTailor:
       stale && report.resumeTailor
         ? { ...report.resumeTailor, stale: true, markdownExport: null, tailoredResumeMarkdown: null }
@@ -899,11 +926,17 @@ export default function AiDeepReportPanel({
 
             {(report.interviewPrep || report.resumeTailor) && (
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {report.interviewPrep && (
-                  <span className="rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-300 px-2 py-0.5 font-semibold">
-                    ✓ 已生成面试攻略与 STAR 腹稿
-                  </span>
-                )}
+                {report.interviewPrep && (() => {
+                  const savedRounds = listSavedInterviewRounds(report.interviewPrep)
+                  const roundSummary = savedRounds.length > 0
+                    ? savedRounds.map((r) => getInterviewRoundMeta(r).shortLabel).join(" · ")
+                    : "面试攻略与 STAR 腹稿"
+                  return (
+                    <span className="rounded-md bg-primary/12 text-primary px-2 py-0.5 font-semibold">
+                      已备面试攻略：{roundSummary}
+                    </span>
+                  )
+                })()}
                 {report.resumeTailor && (
                   <Tooltip content="点击前往「简历中心」查看与精修该岗位的 AI 简历优化方案">
                     <Link
@@ -930,6 +963,7 @@ export default function AiDeepReportPanel({
                     </span>
                   )}
                 </div>
+                <CareerSource text={report.signals?.careerSource}/>
                 {report.signals?.executiveVerdict && (
                   <p className="text-[11.5px] leading-5 text-foreground/90">{report.signals.executiveVerdict}</p>
                 )}

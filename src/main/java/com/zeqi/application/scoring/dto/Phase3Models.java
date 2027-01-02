@@ -166,6 +166,7 @@ public final class Phase3Models {
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class AiSignalsDto {
+        private String careerSource;
         // Stage 1 新增：参谋级行动结论、岗位原型、AI vs 初筛纠偏、本地市场水位与 CV↔JD 切入点
         private String actionVerdict;          // GO / VERIFY / BACKUP / SKIP
         private String actionVerdictLabel;     // 优先立刻投 / 可投·先核实 / 保底备选 / 建议跳过
@@ -211,13 +212,118 @@ public final class Phase3Models {
 
     // ==================== Stage 2：按需面试攻略与 STAR 腹稿 ====================
 
+    public static final String INTERVIEW_ROUND_GENERAL = "GENERAL";
+    public static final String INTERVIEW_ROUND_1 = "ROUND_1";
+    public static final String INTERVIEW_ROUND_2 = "ROUND_2";
+    public static final String INTERVIEW_ROUND_3_BOSS = "ROUND_3_BOSS";
+    public static final String INTERVIEW_ROUND_HR = "HR";
+
+    public static final List<String> VALID_INTERVIEW_ROUND_TYPES = List.of(
+            INTERVIEW_ROUND_GENERAL,
+            INTERVIEW_ROUND_1,
+            INTERVIEW_ROUND_2,
+            INTERVIEW_ROUND_3_BOSS,
+            INTERVIEW_ROUND_HR
+    );
+
+    public static String normalizeInterviewRoundType(String raw) {
+        if (raw == null || raw.isBlank()) return INTERVIEW_ROUND_GENERAL;
+        String up = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (up) {
+            case INTERVIEW_ROUND_GENERAL, "ALL", "OVERVIEW", "DEFAULT" -> INTERVIEW_ROUND_GENERAL;
+            case INTERVIEW_ROUND_1, "R1", "FIRST", "TECH", "TECHNICAL", "BUSINESS", "INTERVIEW_ROUND_1" -> INTERVIEW_ROUND_1;
+            case INTERVIEW_ROUND_2, "R2", "SECOND", "MANAGER", "DIRECTOR", "INTERVIEW_ROUND_2" -> INTERVIEW_ROUND_2;
+            case INTERVIEW_ROUND_3_BOSS, "ROUND_3", "R3", "THIRD", "BOSS", "FINAL", "EXECUTIVE", "INTERVIEW_ROUND_3" -> INTERVIEW_ROUND_3_BOSS;
+            case INTERVIEW_ROUND_HR, "HRBP", "HR_ROUND", "INTERVIEW_HR" -> INTERVIEW_ROUND_HR;
+            default -> {
+                String inferred = inferInterviewRoundType(raw);
+                yield inferred != null ? inferred : INTERVIEW_ROUND_GENERAL;
+            }
+        };
+    }
+
+    private static final java.util.regex.Pattern ASCII_HR_EXPLICIT =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:hr\\s*终面|hr\\s*面|hrbp\\s*面)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_HR_FALLBACK =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:hrbp|hr)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_BOSS_ROUND =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:ceo\\s*面|vp\\s*面)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_BOSS_TITLE =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:ceo|vp)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_LEADER_ROUND =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])leader\\s*面(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_LEADER_TITLE =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])leader(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_ROUND_3_ALIAS =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:round[_ -]?3|r3|final(?:\\s*round)?)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_ROUND_2_ALIAS =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:round[_ -]?2|r2)(?![a-z0-9])");
+    private static final java.util.regex.Pattern ASCII_ROUND_1_ALIAS =
+            java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(?:round[_ -]?1|r1)(?![a-z0-9])");
+
+    /**
+     * 根据用户自由填写的轮次文本或对话提问，推断最匹配的面试场次；无法判断时返回 null。
+     * 两级匹配：先匹配明确场次短语（一面/二面/三面/老板面/HR面等），避免岗位名含“运营主管/技术总监/HRBP”干扰；
+     * 无明确场次词时再兜底角色简写（老板/总监/主管/HR 等）。
+     */
+    public static String inferInterviewRoundType(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String text = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        // Tier 1：明确场次短语（不受岗位名称中“主管/总监/HRBP”干扰）
+        if (ASCII_HR_EXPLICIT.matcher(text).find()
+                || text.contains("人事面") || text.contains("谈薪") || text.contains("薪资面")) {
+            return INTERVIEW_ROUND_HR;
+        }
+        if (text.contains("三面") || text.contains("3面") || text.contains("终面")
+                || text.contains("老板面") || text.contains("高管面")
+                || ASCII_BOSS_ROUND.matcher(text).find()
+                || ASCII_ROUND_3_ALIAS.matcher(text).find()) {
+            return INTERVIEW_ROUND_3_BOSS;
+        }
+        if (text.contains("二面") || text.contains("2面") || text.contains("复试")
+                || text.contains("总监面") || text.contains("主管面") || text.contains("经理面")
+                || text.contains("部门面") || ASCII_LEADER_ROUND.matcher(text).find()
+                || ASCII_ROUND_2_ALIAS.matcher(text).find()) {
+            return INTERVIEW_ROUND_2;
+        }
+        if (text.contains("一面") || text.contains("1面") || text.contains("初试") || text.contains("初面")
+                || text.contains("技术面") || text.contains("业务面") || text.contains("专业面")
+                || ASCII_ROUND_1_ALIAS.matcher(text).find()) {
+            return INTERVIEW_ROUND_1;
+        }
+        // Tier 2：仅在无明确场次词时兜底角色简写（如追踪轮次直接填“老板”“总监”“HRBP”）
+        if (text.contains("老板") || text.contains("高管") || text.contains("合伙人")
+                || text.contains("创始人") || text.contains("总裁")
+                || ASCII_BOSS_TITLE.matcher(text).find()) {
+            return INTERVIEW_ROUND_3_BOSS;
+        }
+        if (text.contains("总监") || text.contains("主管") || text.contains("部门负责人")
+                || ASCII_LEADER_TITLE.matcher(text).find()) {
+            return INTERVIEW_ROUND_2;
+        }
+        if (ASCII_HR_FALLBACK.matcher(text).find() || text.contains("人事")) {
+            return INTERVIEW_ROUND_HR;
+        }
+        return null;
+    }
+
+    public static String interviewRoundLabel(String roundType) {
+        return switch (normalizeInterviewRoundType(roundType)) {
+            case INTERVIEW_ROUND_1 -> "一面 · 专业 / 技术面";
+            case INTERVIEW_ROUND_2 -> "二面 · 主管 / 总监面";
+            case INTERVIEW_ROUND_3_BOSS -> "三面 / 终面 · 老板面";
+            case INTERVIEW_ROUND_HR -> "HR 面";
+            default -> "通用总览";
+        };
+    }
+
     @Data
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class PredictedQuestionDto {
-        private String category;       // 核心技术 / 业务场景 / 架构成本 / 动机与稳定性
+        private String category;       // 专业能力 / 业务实操 / 方案取舍 / 协作沟通 / 动机与稳定性 / 薪资与期望
         private String question;
         private String whyAsked;       // 面试官背后想考察什么
         private String answerStrategy; // 破题思路与高分答法
@@ -255,13 +361,21 @@ public final class Phase3Models {
     @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class InterviewPrepPackDto {
+        private String roundType;      // GENERAL / ROUND_1 / ROUND_2 / ROUND_3_BOSS / HR
+        private String roundLabel;     // 展示标签（如：一面 · 专业 / 技术面）
+        private String roundStrategyTip; // 本轮面试官核心考察视角与备考心法
+        private String customFocusNote;  // 用户可选补充的本轮已知考题或面试官特点（已脱敏）
+        private String careerSource;
+        private Integer sourceIntelCount;
+        private String sourceIntelInputHash;
+        private boolean intelUpdatedAfterPrep;
         private LocalDateTime generatedAt;
         private LocalDateTime sourceAnalyzedAt;
         private Long sourceScoringRevision;
         private boolean stale;
         private String modelUsed;
         private String promptVersion;
-        private String openingPitch;   // 针对该岗定制的 30~60 秒开场自我介绍框架
+        private String openingPitch;   // 针对该岗与该轮次定制的 30~60 秒开场自我介绍框架
         @Builder.Default
         private List<PredictedQuestionDto> predictedQuestions = new ArrayList<>();
         @Builder.Default
@@ -272,6 +386,9 @@ public final class Phase3Models {
         private List<InterviewQuestionDto> reverseQuestions = new ArrayList<>();
         private String salaryNegotiationScript;
         private String markdownBrief;  // 一键复制的完整 Markdown 备考包
+        /** 按面试场次独立保存的多轮攻略映射（子项不再嵌套 roundPacks，保持单份 JSON 向后兼容） */
+        @Builder.Default
+        private Map<String, InterviewPrepPackDto> roundPacks = new LinkedHashMap<>();
     }
 
     // ==================== Stage 3：一岗一策「简历微调与导出」（严格零编造） ====================
@@ -481,6 +598,7 @@ public final class Phase3Models {
         private String platform;
         private String jobKey;
         private Long sourceRowId;
+        private Long trackId;
         private String companyName;
         private String jobName;
         private String salary;

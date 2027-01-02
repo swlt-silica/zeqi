@@ -3937,6 +3937,7 @@ public class Boss {
                     log.warn("更新投递状态为投递失败异常：{}", e.getMessage());
                 }
             }
+            if (sendSuccess && resumeResolutionService != null) resumeResolutionService.recordDelivered(jobId,resumeSnapshot);
             return sendSuccess
                     ? new SingleDeliverResult(true, false, DeliveryBlock.NONE, null, false, false, imageOutcome)
                     : NOT_SENT;
@@ -7243,11 +7244,11 @@ public class Boss {
             String jd,
             String fallbackSayHi
     ) {
-        String sanitizedIntroduce = ResumeSanitizer.sanitizeForExternalAi(rawIntroduce);
+        String sanitizedIntroduce = com.zeqi.application.career.CareerPrivacy.resume(rawIntroduce,null);
         if (sanitizedIntroduce.length() > MAX_GREETING_INTRODUCE_CHARS) {
             sanitizedIntroduce = sanitizedIntroduce.substring(0, MAX_GREETING_INTRODUCE_CHARS) + "…";
         }
-        String sanitizedFallback = ResumeSanitizer.sanitizeForExternalAi(fallbackSayHi);
+        String sanitizedFallback = com.zeqi.application.career.CareerPrivacy.resume(fallbackSayHi,null);
         if (promptTemplate != null && !promptTemplate.isBlank()) {
             return String.format(promptTemplate, sanitizedIntroduce, keyword, jobName, jd, sanitizedFallback);
         }
@@ -7267,7 +7268,13 @@ public class Boss {
                     ? snapshot.aiBackgroundIntroduce()
                     : (aiConfig != null ? aiConfig.getIntroduce() : null);
             String prompt = aiConfig != null ? aiConfig.getPrompt() : null;
-            String requestMessage = buildSanitizedAiGreetingPrompt(rawIntroduce, prompt, keyword, jobName, jd, fallbackSayHi);
+            // 定稿开场白可由用户直接使用，生成新文案时不把它当成第二份履历。
+            String example = snapshot!=null && ResumeResolutionService.SOURCE_JOB_TAILORED.equals(snapshot.source())
+                    ? (config==null ? null : config.getSayHi()) : fallbackSayHi;
+            String requestMessage = buildSanitizedAiGreetingPrompt(rawIntroduce, prompt, keyword, jobName, jd, example);
+            if (resumeResolutionService!=null && snapshot!=null) {
+                requestMessage=resumeResolutionService.greetingContext(snapshot,jobName+" "+jd).attach(requestMessage);
+            }
             String result = aiService.sendRequest(AiScene.QUICK_ASSIST, requestMessage);
             if (result == null || result.isBlank()) {
                 return new AiMessageDecision(false, fallbackSayHi);

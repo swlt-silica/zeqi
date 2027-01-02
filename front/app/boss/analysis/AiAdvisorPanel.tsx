@@ -1,4 +1,6 @@
-"use client"
+'use client'
+
+import { CareerSource } from '@/app/components/CareerSource'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
@@ -14,6 +16,18 @@ import { usePrivacy } from "@/app/components/PrivacyProvider"
 import { useAiActionConfirm } from "@/app/components/useAiActionConfirm"
 import { dismissJobFeedbackPrompt, emitJobFeedbackPrompt } from "@/app/components/FeedbackReasonToast"
 import { getPlatformDescriptor, type PlatformId } from "@/lib/platforms"
+import {
+  appendCustomFocusSnippet,
+  getInterviewRoundMeta,
+  INTERVIEW_CUSTOM_FOCUS_CHIPS,
+  INTERVIEW_CUSTOM_FOCUS_MAX_LEN,
+  INTERVIEW_ROUND_OPTIONS,
+  listSavedInterviewRounds,
+  parseExplicitInterviewRoundParam,
+  pickDefaultInterviewRound,
+  resolveInterviewPrepForRound,
+  type InterviewRoundType,
+} from "@/lib/interview-rounds"
 import { formatVetoReasonsForDisplay } from "@/lib/veto-display"
 import { createSSEWithBackoff } from "@/lib/sse"
 import Radar10DimChart from "./Radar10DimChart"
@@ -308,6 +322,8 @@ export default function AiAdvisorPanel({
   platform = "boss",
   selectedTrackId = null,
   focusJobId,
+  focusStage = null,
+  focusRound = null,
   onFocusConsumed,
   externalRefreshSignal = 0,
   onNavigateToJobs,
@@ -317,6 +333,8 @@ export default function AiAdvisorPanel({
   platform?: PlatformId
   selectedTrackId?: number | null
   focusJobId?: number | null
+  focusStage?: "stage1" | "stage2" | "stage3" | null
+  focusRound?: InterviewRoundType | null
   onFocusConsumed?: () => void
   externalRefreshSignal?: number
   onNavigateToJobs?: () => void
@@ -371,7 +389,12 @@ export default function AiAdvisorPanel({
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("ALL")
   const verdictFilterRef = useRef<VerdictFilter>("ALL")
   verdictFilterRef.current = verdictFilter
-  const pendingFocusJobRef = useRef<{ poolViewKey: string; jobId: number } | null>(null)
+  const pendingFocusJobRef = useRef<{
+    platform: PlatformId
+    jobId: number
+    stage: "stage1" | "stage2" | "stage3"
+    notified?: boolean
+  } | null>(null)
   const [selectedJobId, setSelectedJobId] = useState<number | null>(focusJobId ?? null)
   const [activeStageTab, setActiveStageTab] = useState<"stage1" | "stage2" | "stage3">("stage1")
   const [ignoreTrackedTarget, setIgnoreTrackedTarget] = useState<AiAdvisorPoolItem | null>(null)
@@ -421,10 +444,56 @@ export default function AiAdvisorPanel({
 
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [enqueuingEligible, setEnqueuingEligible] = useState(false)
-  const [preparingScope, setPreparingScope] = useState<typeof reportScope | null>(null)
+  const [preparingScope, setPreparingScope] = useState<{ scope: typeof reportScope; round: InterviewRoundType } | null>(null)
   const [tailoringScope, setTailoringScope] = useState<typeof reportScope | null>(null)
-  const generatingPrep = preparingScope === reportScope
+  const generatingPrep = preparingScope?.scope === reportScope
+  const generatingPrepRound = generatingPrep ? preparingScope?.round ?? null : null
   const generatingTailor = tailoringScope === reportScope
+  const pendingFocusRoundRef = useRef<{ jobId: number; round: InterviewRoundType } | null>(null)
+  const [roundChoice, setRoundChoice] = useState<{ key: string; round: InterviewRoundType } | null>(null)
+  const roundChoiceRef = useRef(roundChoice)
+  roundChoiceRef.current = roundChoice
+  const clearPendingFocus = () => {
+    pendingFocusJobRef.current = null
+    pendingFocusRoundRef.current = null
+  }
+  const effectiveTrackerRound = report?.tracker?.interviewRound ?? selectedPoolItem?.tracker?.interviewRound ?? null
+  const inferredTrackerRound = parseExplicitInterviewRoundParam(effectiveTrackerRound)
+  const pendingFocusRound =
+    pendingFocusRoundRef.current?.jobId === selectedJobId ? pendingFocusRoundRef.current.round : null
+  const selectedPrepRound: InterviewRoundType =
+    roundChoice?.key === reportScope.key
+      ? roundChoice.round
+      : pickDefaultInterviewRound({
+          focusRound: pendingFocusRound,
+          trackerRound: effectiveTrackerRound,
+          pack: report?.interviewPrep,
+        })
+  const savedPrepRounds = useMemo(
+    () => listSavedInterviewRounds(report?.interviewPrep),
+    [report?.interviewPrep]
+  )
+  const activeRoundMeta = getInterviewRoundMeta(selectedPrepRound)
+  const activeRoundPack = useMemo(
+    () => resolveInterviewPrepForRound(report?.interviewPrep, selectedPrepRound),
+    [report?.interviewPrep, selectedPrepRound]
+  )
+  const roundDraftKey = `${reportScope.key}:${selectedPrepRound}`
+  const [customFocusDrafts, setCustomFocusDrafts] = useState<Record<string, string>>({})
+  const customFocusDraftsRef = useRef(customFocusDrafts)
+  customFocusDraftsRef.current = customFocusDrafts
+  const [customFocusEditorKey, setCustomFocusEditorKey] = useState<string | null>(null)
+  const currentCustomFocus =
+    customFocusDrafts[roundDraftKey] !== undefined
+      ? customFocusDrafts[roundDraftKey]
+      : (activeRoundPack?.customFocusNote ?? "")
+  const customFocusEditorOpen = customFocusEditorKey === roundDraftKey
+  const setCurrentCustomFocus = (value: string) =>
+    setCustomFocusDrafts((prev) => ({ ...prev, [roundDraftKey]: value.slice(0, INTERVIEW_CUSTOM_FOCUS_MAX_LEN) }))
+  const selectPrepRound = (round: InterviewRoundType) => {
+    pendingFocusRoundRef.current = null
+    setRoundChoice({ key: reportScope.key, round })
+  }
   const [centerResumes, setCenterResumes] = useState<
     Array<{
       id: number
@@ -550,14 +619,30 @@ export default function AiAdvisorPanel({
       })
       const currentFilter = verdictFilterRef.current
       const pendingFocus = pendingFocusJobRef.current
-      if (pendingFocus?.poolViewKey === poolViewKey) {
-        pendingFocusJobRef.current = null
+      if (pendingFocus?.platform === platform) {
         const focusFilter = advisorFocusFilter(pendingFocus.jobId, nextItems, nextInactiveItems, currentFilter)
         if (focusFilter) {
+          pendingFocusJobRef.current = null
           setVerdictFilter(focusFilter)
           setSelectedJobId(pendingFocus.jobId)
-          setActiveStageTab("stage1")
+          setActiveStageTab(pendingFocus.stage)
           return
+        }
+        if (selectedTrackId == null) {
+          pendingFocusJobRef.current = null
+          pendingFocusRoundRef.current = null
+          setNotice({
+            success: false,
+            tone: "warn",
+            text: "目标岗位暂未进入深度研判池，可先前往「岗位列表」发起深度研判后再查看面试攻略。",
+          })
+        } else if (!pendingFocus.notified) {
+          pendingFocus.notified = true
+          setNotice({
+            success: false,
+            tone: "warn",
+            text: "目标岗位不在当前方向的深度研判池中，可切换上方「全部方向」或核对岗位所属方向。",
+          })
         }
       }
 
@@ -566,9 +651,17 @@ export default function AiAdvisorPanel({
         setVerdictFilter("ALL")
         nextList = nextItems
       }
-      setSelectedJobId((prev) => nextList.some((item) => item.jobId === prev)
-        ? prev
-        : nextList[0]?.jobId ?? null)
+      const prevSelectedId = selectedJobIdRef.current
+      const nextSelectedId = nextList.some((item) => item.jobId === prevSelectedId)
+        ? prevSelectedId
+        : nextList[0]?.jobId ?? null
+      setSelectedJobId(nextSelectedId)
+      if (nextSelectedId !== prevSelectedId) {
+        setActiveStageTab("stage1")
+        if (pendingFocusRoundRef.current?.jobId !== nextSelectedId) {
+          pendingFocusRoundRef.current = null
+        }
+      }
     } catch (e) {
       if (!silent && isCurrent()) {
         setNotice({ success: false, text: e instanceof Error ? `加载深度研判池失败：${e.message}` : "加载深度研判池失败" })
@@ -608,14 +701,21 @@ export default function AiAdvisorPanel({
 
   useEffect(() => {
     if (!focusJobId) return
+    const targetStage = focusStage ?? "stage1"
     const focusFilter = advisorFocusFilter(focusJobId, items, inactiveItems, verdictFilterRef.current)
-    pendingFocusJobRef.current = focusFilter ? null : { poolViewKey, jobId: focusJobId }
+    pendingFocusJobRef.current = focusFilter ? null : { platform, jobId: focusJobId, stage: targetStage }
     if (focusFilter) setVerdictFilter(focusFilter)
     else if (loadedPoolKey === poolViewKey) void loadPool(true)
     setSelectedJobId(focusJobId)
-    setActiveStageTab("stage1")
+    setActiveStageTab(targetStage)
+    if (focusRound) {
+      pendingFocusRoundRef.current = { jobId: focusJobId, round: focusRound }
+      setRoundChoice(null)
+    } else {
+      pendingFocusRoundRef.current = null
+    }
     onFocusConsumed?.()
-  }, [focusJobId, inactiveItems, items, loadedPoolKey, loadPool, onFocusConsumed, poolViewKey])
+  }, [focusJobId, focusRound, focusStage, inactiveItems, items, loadedPoolKey, loadPool, onFocusConsumed, platform, poolViewKey])
 
   const loadSelectedReport = useCallback(async (jobId: number, background = false) => {
     const scope = reportScopeRef.current
@@ -657,6 +757,20 @@ export default function AiAdvisorPanel({
   }, [platform])
 
   const handleTrackerChanged = (jobId: number, tracker: ApplicationTracker | null) => {
+    const prevTrackerRound =
+      (report?.jobId === jobId ? report?.tracker?.interviewRound : undefined) ??
+      items.find((item) => item.jobId === jobId)?.tracker?.interviewRound ??
+      inactiveItems.find((item) => item.jobId === jobId)?.tracker?.interviewRound ??
+      ""
+    const nextTrackerRound = tracker?.interviewRound ?? ""
+    const roundChanged = prevTrackerRound.trim() !== nextTrackerRound.trim()
+    if (roundChanged && pendingFocusRoundRef.current?.jobId === jobId) {
+      pendingFocusRoundRef.current = null
+    }
+    if (roundChanged && selectedJobIdRef.current === jobId) {
+      const currentScopeKey = reportScopeRef.current.key
+      setRoundChoice((prev) => (prev?.key === currentScopeKey ? null : prev))
+    }
     setItems((prev) => prev.map((item) => item.jobId === jobId ? { ...item, tracker } : item))
     setReport((prev) => prev?.jobId === jobId ? { ...prev, tracker } : prev)
     setJobDetail((prev) => prev?.id === jobId ? { ...prev, tracker } : prev)
@@ -671,6 +785,22 @@ export default function AiAdvisorPanel({
     if (selected != null) void loadSelectedReport(selected, true)
     void loadPool(true)
   }
+
+  // 监听参谋抽屉/内嵌抽屉一键生成攻略后的实时刷新广播，确保底层报告立即呈现最新分轮攻略
+  useEffect(() => {
+    const onPrepUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ platform?: string; jobId?: number }>).detail
+      if (!detail?.jobId) return
+      if (detail.platform && getPlatformDescriptor(detail.platform).platform !== platform) return
+      void loadPool(true)
+      if (selectedJobIdRef.current === detail.jobId) {
+        void loadSelectedReport(detail.jobId, true)
+        setReportRefreshSeq((n) => n + 1)
+      }
+    }
+    window.addEventListener("zeqi:interview-prep-updated", onPrepUpdated)
+    return () => window.removeEventListener("zeqi:interview-prep-updated", onPrepUpdated)
+  }, [loadPool, loadSelectedReport, platform])
 
   // 订阅队列 SSE 实时进度（复用 visibility-aware 多路复用器，不占浏览器连接）
   useEffect(() => {
@@ -756,6 +886,7 @@ export default function AiAdvisorPanel({
   }, [items])
 
   const handleSelectVerdictFilter = (next: VerdictFilter) => {
+    clearPendingFocus()
     setVerdictFilter(next)
     const nextList = filterAdvisorItems(items, inactiveItems, next)
     if (!nextList.some((item) => item.jobId === selectedJobId)) {
@@ -858,12 +989,28 @@ export default function AiAdvisorPanel({
     })
   }
 
-  const requestGenerateInterviewPrep = (jobId: number, force = false) => {
+  const requestGenerateInterviewPrep = (
+    jobId: number,
+    roundType: InterviewRoundType,
+    force = false,
+    customFocusNote = ""
+  ) => {
+    const meta = getInterviewRoundMeta(roundType)
+    const trimmedFocus = customFocusNote.trim()
+    const hasReviewNotes = Boolean((report?.tracker?.userNotes || selectedPoolItem?.tracker?.userNotes)?.trim())
+    const notesNotice = hasReviewNotes ? "、面试/复盘笔记（自动脱敏）" : ""
+    const intelNote =
+      (report?.intelCount ?? 0) > 0
+        ? `，并自动带入本岗 ${report!.intelCount} 条一手沟通 / 前序面试实录`
+        : ""
+    const focusNotice = trimmedFocus ? "及你补充的已知考题/面试官特点（外发前自动脱敏）" : ""
     confirmAiAction({
-      title: force ? "确认重新生成 AI 面试攻略？" : "确认生成 AI 面试攻略与 STAR 腹稿？",
-      description: `将结合「${selectedPoolItem?.jobName || "当前岗位"}」JD、研判风险点与脱敏简历，调用大模型生成高频考点、STAR 回答思路与反问策略。`,
+      title: force
+        ? `确认重新生成「${meta.label}」面试攻略？`
+        : `确认生成「${meta.label}」面试攻略？`,
+      description: `将结合「${selectedPoolItem?.jobName || "当前岗位"}」JD、研判风险点、脱敏简历${notesNotice}${focusNotice}${intelNote}，按「${meta.audience}」视角生成开场白、高频追问、STAR 思路与反问策略。其他已保存轮次不会被覆盖。`,
       confirmLabel: force ? "确认重新生成" : "确认生成",
-      onConfirm: () => void handleGenerateInterviewPrep(jobId, force),
+      onConfirm: () => void handleGenerateInterviewPrep(jobId, roundType, force, trimmedFocus),
     })
   }
 
@@ -969,13 +1116,20 @@ export default function AiAdvisorPanel({
     }
   }
 
-  const handleGenerateInterviewPrep = async (jobId: number, force = false) => {
+  const handleGenerateInterviewPrep = async (
+    jobId: number,
+    roundType: InterviewRoundType,
+    force = false,
+    customFocusNote = ""
+  ) => {
     if (generatingPrep) return
     const scope = reportScope
     if (scope.jobId !== jobId || scope.trackId == null) return
     const isCurrent = () => scope === reportScopeRef.current
+    const draftKey = `${scope.key}:${roundType}`
+    const trimmedFocus = customFocusNote.trim()
     try {
-      setPreparingScope(scope)
+      setPreparingScope({ scope, round: roundType })
       setNotice(null)
       const res = await fetch(`${API_BASE}/api/scoring/${platform}/jobs/${jobId}/interview-prep`, {
         method: "POST",
@@ -983,6 +1137,8 @@ export default function AiAdvisorPanel({
         body: JSON.stringify({
           force,
           trackId: scope.trackId,
+          roundType,
+          customFocusNote: trimmedFocus,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -993,6 +1149,22 @@ export default function AiAdvisorPanel({
       }
       const pack: InterviewPrepPack = data.interviewPrep
       setReport((prev) => (prev?.jobId === jobId ? { ...prev, interviewPrep: pack } : prev))
+      pendingFocusRoundRef.current = null
+      const currentChoice = roundChoiceRef.current
+      const stayedOnRound = currentChoice?.key !== scope.key || currentChoice.round === roundType
+      if (stayedOnRound) {
+        setRoundChoice({ key: scope.key, round: roundType })
+      }
+      const latestDraft = customFocusDraftsRef.current[draftKey]
+      if (latestDraft === undefined || latestDraft.trim() === trimmedFocus) {
+        setCustomFocusEditorKey((ed) => (ed === draftKey ? null : ed))
+        setCustomFocusDrafts((prev) => {
+          if (!(draftKey in prev) || prev[draftKey].trim() !== trimmedFocus) return prev
+          const next = { ...prev }
+          delete next[draftKey]
+          return next
+        })
+      }
       void loadSelectedReport(jobId, true)
       setReportRefreshSeq((n) => n + 1)
       setNotice({ success: true, text: data.message || "已生成专属面试攻略与 STAR 腹稿" })
@@ -1000,7 +1172,7 @@ export default function AiAdvisorPanel({
     } catch {
       if (isCurrent()) setNotice({ success: false, text: "生成面试攻略请求超时或失败，请检查模型配置后重试" })
     } finally {
-      setPreparingScope((prev) => prev === scope ? null : prev)
+      setPreparingScope((prev) => (prev?.scope === scope ? null : prev))
     }
   }
 
@@ -1690,12 +1862,14 @@ export default function AiAdvisorPanel({
                       role="button"
                       tabIndex={0}
                       onClick={() => {
+                        clearPendingFocus()
                         setSelectedJobId(it.jobId)
                         setActiveStageTab("stage1")
                       }}
                       onKeyDown={(e) => {
                         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                           e.preventDefault()
+                          clearPendingFocus()
                           setSelectedJobId(it.jobId)
                           setActiveStageTab("stage1")
                         }
@@ -2044,7 +2218,10 @@ export default function AiAdvisorPanel({
                     <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-[#eef2f7] dark:bg-[#0d111a] p-1 border border-[#dfe6f0] dark:border-white/[0.08]">
                       <button
                         type="button"
-                        onClick={() => setActiveStageTab("stage1")}
+                        onClick={() => {
+                          pendingFocusJobRef.current = null
+                          setActiveStageTab("stage1")
+                        }}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
                           activeStageTab === "stage1"
                             ? "bg-white dark:bg-[#21293a] text-violet-700 dark:text-violet-300 shadow-sm"
@@ -2056,7 +2233,10 @@ export default function AiAdvisorPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setActiveStageTab("stage2")}
+                        onClick={() => {
+                          pendingFocusJobRef.current = null
+                          setActiveStageTab("stage2")
+                        }}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
                           activeStageTab === "stage2"
                             ? "bg-white dark:bg-[#21293a] text-violet-700 dark:text-violet-300 shadow-sm"
@@ -2065,9 +2245,9 @@ export default function AiAdvisorPanel({
                       >
                         <Mic className="h-3.5 w-3.5" />
                         ② 面试攻略与 STAR 腹稿
-                        {report?.interviewPrep ? (
-                          <span className="rounded-full bg-violet-500/15 px-1.5 py-0.2 text-[10px] font-bold text-violet-700 dark:text-violet-300">
-                            已生成
+                        {savedPrepRounds.length > 0 ? (
+                          <span className="rounded-full bg-primary/15 px-1.5 py-0.2 text-[10px] font-bold text-primary tabular-nums">
+                            {savedPrepRounds.length > 1 ? `已备 ${savedPrepRounds.length} 轮` : "已生成"}
                           </span>
                         ) : (
                           <span className="text-[10px] font-normal text-muted-foreground">按需</span>
@@ -2075,7 +2255,10 @@ export default function AiAdvisorPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setActiveStageTab("stage3")}
+                        onClick={() => {
+                          pendingFocusJobRef.current = null
+                          setActiveStageTab("stage3")
+                        }}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
                           activeStageTab === "stage3"
                             ? "bg-white dark:bg-[#21293a] text-teal-700 dark:text-teal-300 shadow-sm"
@@ -2209,6 +2392,7 @@ export default function AiAdvisorPanel({
                             <span className={`text-sm font-bold ${vMeta.titleCls}`}>
                               行动建议：{signals?.actionVerdictLabel || vMeta.label}
                             </span>
+                            <CareerSource text={signals?.careerSource}/>
                             {signals?.jobArchetype && (
                               <span className="rounded-full bg-white/85 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-foreground/85">
                                 原型：{signals.jobArchetype}
@@ -2750,56 +2934,216 @@ export default function AiAdvisorPanel({
                     </div>
                   </div>
                 ) : activeStageTab === "stage2" ? (
-                  /* ==================== Stage 2：按需面试攻略与 STAR 腹稿 ==================== */
+                  /* ==================== Stage 2：分场次 / 面试官角色按需面试攻略与 STAR 腹稿 ==================== */
                   <div className="space-y-4">
-                    {!report.interviewPrep ? (
-                      <div className="rounded-2xl border-2 border-dashed border-primary/30 bg-primary/[0.04] p-8 text-center space-y-4">
-                        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/12 text-primary">
-                          <Mic className="h-6 w-6" />
+                    {/* 分场次 / 面试官角色切换条 */}
+                    <div className="rounded-2xl border border-border bg-card p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <Mic className="h-3.5 w-3.5 text-primary" />
+                          <span>按面试场次与面试官角色备考</span>
+                          <InfoTip
+                            maxWidth={360}
+                            content="每个场次独立保存，生成二面/三面或 HR 面不会覆盖一面攻略；若本岗已录入前序面试反馈或 HR 沟通情报，生成后续轮次时会自动带入并跳过已问清的问题。"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          {effectiveTrackerRound && (
+                            <span className="rounded-full border border-primary/25 bg-primary/[0.08] px-2 py-0.5 font-medium text-primary privacy-mask">
+                              当前轮次：{effectiveTrackerRound}
+                            </span>
+                          )}
+                          {(report.intelCount ?? 0) > 0 && (
+                            <span className="rounded-full border border-border bg-muted/60 px-2 py-0.5 font-medium text-foreground/85 tabular-nums">
+                              可联动 {report.intelCount} 条一手情报
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {INTERVIEW_ROUND_OPTIONS.map((opt) => {
+                          const isSelected = selectedPrepRound === opt.key
+                          const isSaved = savedPrepRounds.includes(opt.key)
+                          const isCurrentTracked = inferredTrackerRound === opt.key
+                          const isGeneratingThis = generatingPrepRound === opt.key
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => selectPrepRound(opt.key)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                                isSelected
+                                  ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                                  : isSaved
+                                    ? "border-primary/35 bg-primary/[0.06] text-foreground hover:bg-primary/[0.12]"
+                                    : "border-border bg-muted/35 text-muted-foreground hover:border-primary/35 hover:text-foreground"
+                              }`}
+                            >
+                              {isGeneratingThis ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : isSaved ? (
+                                <Check className={`h-3 w-3 ${isSelected ? "text-primary-foreground" : "text-primary"}`} />
+                              ) : null}
+                              <span>{opt.shortLabel}</span>
+                              {isCurrentTracked && (
+                                <span
+                                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                                    isSelected
+                                      ? "bg-primary-foreground/20 text-primary-foreground"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  当前
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <p className="text-[11.5px] leading-5 text-muted-foreground">
+                        <span className="font-medium text-foreground/85">{activeRoundMeta.audience}</span>
+                        <span className="mx-1.5 text-muted-foreground/60">·</span>
+                        <span>{activeRoundMeta.summary}</span>
+                      </p>
+                    </div>
+
+                    {!activeRoundPack ? (
+                      <div className="rounded-2xl border-2 border-dashed border-primary/30 bg-primary/[0.035] p-7 text-center space-y-4">
+                        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/12 text-primary">
+                          <Mic className="h-5 w-5" />
                         </div>
                         <div className="space-y-1.5 max-w-xl mx-auto">
-                          <h3 className="text-base font-bold text-foreground inline-flex items-center justify-center gap-1.5">
-                            <span>按需生成「{selectedPoolItem.jobName}」专属面试攻略与 STAR 腹稿</span>
-                            <InfoTip
-                              maxWidth={360}
-                              content="采用两段式省 Token 策略：只在你真正看中或准备约面时，结合你的真实脱敏简历 + 完整 JD + Stage 1 研判结论，一次性产出可直接演练的深度备考作战包并持久化保存。"
-                            />
+                          <h3 className="text-base font-bold text-foreground inline-flex flex-wrap items-center justify-center gap-1.5">
+                            <span>
+                              {selectedPrepRound === "GENERAL"
+                                ? `按需生成「${selectedPoolItem.jobName}」专属面试攻略与 STAR 腹稿`
+                                : `准备「${selectedPoolItem.jobName}」· ${activeRoundMeta.label}`}
+                            </span>
                           </h3>
                           <p className="text-xs text-muted-foreground">
-                            基于脱敏简历、完整 JD 与 Stage 1 结论按需生成，结果自动持久化保存。
+                            基于脱敏简历、完整 JD 与 Stage 1 结论按「{activeRoundMeta.audience}」视角定制，本轮独立保存不覆盖其他轮次。
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-center gap-2 text-[11.5px]">
-                          {[
-                            "30~60 秒定制开场自我介绍",
-                            "5~6 道高频必考题与高分破题",
-                            "2~3 套真实经历 STAR 腹稿",
-                            "短板追问攻防 & 谈薪话术",
-                          ].map((tag) => (
+                          {activeRoundMeta.highlights.map((tag) => (
                             <span
                               key={tag}
-                              className="rounded-full border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-white/5 px-3 py-1 font-medium text-foreground/85"
+                              className="rounded-full border border-border bg-card px-3 py-1 font-medium text-foreground/85"
                             >
                               {tag}
                             </span>
                           ))}
                         </div>
+                        {(report.intelCount ?? 0) > 0 && (
+                          <p className="text-[11.5px] text-primary bg-primary/[0.07] border border-primary/20 rounded-xl px-3.5 py-2 max-w-lg mx-auto">
+                            生成时将自动结合你录入的 {report.intelCount} 条一手沟通 / 前序面试实录，自动跳过已问清的问题并承接前轮关注点。
+                          </p>
+                        )}
+                        <div className="max-w-xl mx-auto space-y-2">
+                          <button
+                            type="button"
+                            onClick={() => setCustomFocusEditorKey(customFocusEditorOpen ? null : roundDraftKey)}
+                            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                          >
+                            <PenLine className="h-3 w-3" />
+                            <span>补充本轮已知考题或面试官特点（选填）</span>
+                            {currentCustomFocus.trim() && (
+                              <span className="rounded-full bg-primary/12 px-1.5 py-0.2 text-[10px] font-semibold text-primary">
+                                已填
+                              </span>
+                            )}
+                            {customFocusEditorOpen ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          {customFocusEditorOpen && (
+                            <div className="rounded-xl border border-border bg-card p-3 text-left space-y-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] text-muted-foreground">快捷场景：</span>
+                                {INTERVIEW_CUSTOM_FOCUS_CHIPS.map((chip) => {
+                                  const active = currentCustomFocus.includes(chip.snippet)
+                                  return (
+                                    <button
+                                      key={chip.label}
+                                      type="button"
+                                      onClick={() =>
+                                        setCurrentCustomFocus(
+                                          appendCustomFocusSnippet(currentCustomFocus, chip.snippet)
+                                        )
+                                      }
+                                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                                        active
+                                          ? "border-primary/40 bg-primary/12 text-primary"
+                                          : "border-border bg-muted/40 text-foreground/80 hover:border-primary/35 hover:text-primary"
+                                      }`}
+                                    >
+                                      + {chip.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <textarea
+                                rows={2}
+                                maxLength={INTERVIEW_CUSTOM_FOCUS_MAX_LEN}
+                                value={currentCustomFocus}
+                                onChange={(e) => setCurrentCustomFocus(e.target.value)}
+                                placeholder="例如：面经提到本轮常考活动复盘；HR 提示要英文自我介绍；老板很看重稳定性与成本意识..."
+                                className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs leading-5 text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-primary/30 resize-y privacy-mask"
+                              />
+                              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                                <span>外发前自动脱敏，仅作本轮备考题目与风格参考</span>
+                                <div className="flex items-center gap-2 tabular-nums">
+                                  {currentCustomFocus.trim() && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setCurrentCustomFocus("")}
+                                      className="text-muted-foreground hover:text-foreground cursor-pointer"
+                                    >
+                                      清空
+                                    </button>
+                                  )}
+                                  <span>
+                                    {currentCustomFocus.length}/{INTERVIEW_CUSTOM_FOCUS_MAX_LEN}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                         <Button
                           type="button"
                           size="sm"
                           disabled={generatingPrep || !aiConfigured}
-                          onClick={() => requestGenerateInterviewPrep(selectedPoolItem.jobId, false)}
+                          onClick={() =>
+                            requestGenerateInterviewPrep(
+                              selectedPoolItem.jobId,
+                              selectedPrepRound,
+                              false,
+                              currentCustomFocus
+                            )
+                          }
                           className="h-9 px-5 text-xs bg-primary hover:bg-primary/90 text-primary-foreground"
                         >
-                          {generatingPrep ? (
+                          {generatingPrepRound === selectedPrepRound ? (
                             <>
                               <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                              正在生成深度面试攻略与 STAR 腹稿（约 10–25 秒）...
+                              正在生成「{activeRoundMeta.shortLabel}」攻略（约 10–25 秒）...
+                            </>
+                          ) : generatingPrep ? (
+                            <>
+                              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                              另一场次正在生成中，请稍候...
                             </>
                           ) : (
                             <>
                               <Sparkles className="mr-1.5 h-4 w-4" />
-                              立即生成面试攻略与 STAR 腹稿
+                              {selectedPrepRound === "GENERAL"
+                                ? "立即生成面试攻略与 STAR 腹稿"
+                                : `生成「${activeRoundMeta.shortLabel}」专属攻略`}
                             </>
                           )}
                         </Button>
@@ -2807,78 +3151,227 @@ export default function AiAdvisorPanel({
                     ) : (
                       <>
                         {/* Stage 2 顶部工具条 */}
-                        <div className="rounded-2xl border border-violet-500/30 bg-violet-500/[0.06] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="rounded-2xl border border-primary/25 bg-primary/[0.05] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="space-y-0.5">
-                            <div className="font-bold text-violet-900 dark:text-violet-200">
-                              专属面试攻略与 STAR 腹稿已就绪（已持久化入库）
+                            <div className="font-bold text-foreground flex flex-wrap items-center gap-2">
+                              <span>「{activeRoundMeta.label}」作战包已就绪</span>
+                              {(activeRoundPack.sourceIntelCount ?? 0) > 0 && (
+                                <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[10.5px] font-semibold text-primary tabular-nums">
+                                  已结合 {activeRoundPack.sourceIntelCount} 条一手情报
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-muted-foreground tabular-nums">
-                              {report.interviewPrep.modelUsed ? `模型：${report.interviewPrep.modelUsed} · ` : ""}
-                              生成于 {formatDateTime(report.interviewPrep.generatedAt)}
+                              {activeRoundPack.modelUsed ? `模型：${activeRoundPack.modelUsed} · ` : ""}
+                              生成于 {formatDateTime(activeRoundPack.generatedAt)}
                             </div>
-                            {report.interviewPrep.stale && (
-                              <p className="text-[11px] text-amber-700 dark:text-amber-300">这份攻略基于旧研判，可按最新报告重新生成。</p>
+                            <CareerSource text={activeRoundPack.careerSource} />
+                            {activeRoundPack.customFocusNote && (
+                              <p className="text-[11px] text-foreground/80 privacy-mask">
+                                <span className="font-medium text-muted-foreground">本轮补充重点：</span>
+                                {activeRoundPack.customFocusNote}
+                              </p>
                             )}
+                            {activeRoundPack.stale ? (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                这份攻略基于旧研判，可按最新报告重新生成。
+                              </p>
+                            ) : activeRoundPack.intelUpdatedAfterPrep ? (
+                              <p className="text-[11px] text-primary">
+                                生成这份攻略后你又补充了一手实录，可按最新情报更新本轮，或直接切到下一轮继续备考。
+                              </p>
+                            ) : null}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            {report.interviewPrep.markdownBrief && (
+                            {activeRoundPack.markdownBrief && (
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                onClick={() => copyText("prep_md", report.interviewPrep!.markdownBrief!)}
-                                className="h-8 text-xs bg-white dark:bg-black/20"
+                                onClick={() => copyText(`prep_md_${selectedPrepRound}`, activeRoundPack.markdownBrief!)}
+                                className="h-8 text-xs bg-card"
                               >
-                                {copiedKey === "prep_md" ? <Check className="mr-1 h-3.5 w-3.5 text-emerald-500" /> : <Copy className="mr-1 h-3.5 w-3.5" />}
-                                {copiedKey === "prep_md" ? "已复制 Markdown" : "复制 Markdown 备考包"}
+                                {copiedKey === `prep_md_${selectedPrepRound}` ? (
+                                  <Check className="mr-1 h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="mr-1 h-3.5 w-3.5" />
+                                )}
+                                {copiedKey === `prep_md_${selectedPrepRound}` ? "已复制 Markdown" : "复制本轮 Markdown"}
                               </Button>
                             )}
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={generatingPrep}
-                              onClick={() => requestGenerateInterviewPrep(selectedPoolItem.jobId, true)}
-                              className="h-8 text-xs bg-white dark:bg-black/20"
+                              disabled={generatingPrep || !aiConfigured}
+                              onClick={() => setCustomFocusEditorKey(customFocusEditorOpen ? null : roundDraftKey)}
+                              className="h-8 text-xs bg-card"
                             >
-                              {generatingPrep ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1 h-3.5 w-3.5" />}
-                              重新生成
+                              <PenLine className="mr-1 h-3.5 w-3.5" />
+                              补充考题/风格
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={generatingPrep || !aiConfigured}
+                              onClick={() =>
+                                requestGenerateInterviewPrep(
+                                  selectedPoolItem.jobId,
+                                  selectedPrepRound,
+                                  true,
+                                  currentCustomFocus
+                                )
+                              }
+                              className="h-8 text-xs bg-card"
+                            >
+                              {generatingPrepRound === selectedPrepRound ? (
+                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="mr-1 h-3.5 w-3.5" />
+                              )}
+                              重新生成本轮
                             </Button>
                           </div>
                         </div>
 
-                        {/* 1. 开场自我介绍 */}
-                        {report.interviewPrep.openingPitch && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-foreground">1. 针对该岗定制的 30~60 秒开场自我介绍</span>
+                        {/* 可折叠：补充本轮已知考题或面试官特点后定向重生成 */}
+                        {customFocusEditorOpen && (
+                          <div className="rounded-2xl border border-border bg-card p-3.5 space-y-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-foreground">
+                                补充「{activeRoundMeta.shortLabel}」已知考题或面试官特点（选填）
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => copyText("opening_pitch", report.interviewPrep!.openingPitch!)}
-                                className="text-[11px] font-medium text-violet-700 dark:text-violet-300 hover:underline inline-flex items-center gap-1"
+                                onClick={() => setCustomFocusEditorKey(null)}
+                                className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
                               >
-                                {copiedKey === "opening_pitch" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                {copiedKey === "opening_pitch" ? "已复制" : "复制"}
+                                收起
                               </button>
                             </div>
-                            <p className="rounded-xl bg-slate-50 dark:bg-white/[0.04] p-3 text-xs leading-6 text-foreground/90 whitespace-pre-wrap privacy-mask-strong">
-                              {report.interviewPrep.openingPitch}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-muted-foreground">快捷场景：</span>
+                              {INTERVIEW_CUSTOM_FOCUS_CHIPS.map((chip) => {
+                                const active = currentCustomFocus.includes(chip.snippet)
+                                return (
+                                  <button
+                                    key={chip.label}
+                                    type="button"
+                                    onClick={() =>
+                                      setCurrentCustomFocus(
+                                        appendCustomFocusSnippet(currentCustomFocus, chip.snippet)
+                                      )
+                                    }
+                                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                                      active
+                                        ? "border-primary/40 bg-primary/12 text-primary"
+                                        : "border-border bg-muted/40 text-foreground/80 hover:border-primary/35 hover:text-primary"
+                                    }`}
+                                  >
+                                    + {chip.label}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                            <textarea
+                              rows={2}
+                              maxLength={INTERVIEW_CUSTOM_FOCUS_MAX_LEN}
+                              value={currentCustomFocus}
+                              onChange={(e) => setCurrentCustomFocus(e.target.value)}
+                              placeholder="例如：面经提到本轮必考活动复盘；一面被追问了预算分配细节；HR 提醒要准备英文自我介绍..."
+                              className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs leading-5 text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-primary/30 resize-y privacy-mask"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <span>外发前自动脱敏；仅重生成本轮，其他已保存轮次不受影响</span>
+                              <div className="flex items-center gap-2.5">
+                                {currentCustomFocus.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCurrentCustomFocus("")}
+                                    className="text-muted-foreground hover:text-foreground cursor-pointer"
+                                  >
+                                    清空
+                                  </button>
+                                )}
+                                <span className="tabular-nums">
+                                  {currentCustomFocus.length}/{INTERVIEW_CUSTOM_FOCUS_MAX_LEN}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={generatingPrep || !aiConfigured}
+                                  onClick={() =>
+                                    requestGenerateInterviewPrep(
+                                      selectedPoolItem.jobId,
+                                      selectedPrepRound,
+                                      true,
+                                      currentCustomFocus
+                                    )
+                                  }
+                                  className="h-7 px-3 text-xs bg-primary hover:bg-primary/90 text-primary-foreground"
+                                >
+                                  <Sparkles className="mr-1 h-3 w-3" />
+                                  按此重点重新生成本轮
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 本轮备考心法 */}
+                        {activeRoundPack.roundStrategyTip && (
+                          <div className="rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-xs leading-5 text-foreground/90">
+                            <span className="font-semibold text-primary mr-1.5">本轮备考心法：</span>
+                            <span>{activeRoundPack.roundStrategyTip}</span>
+                          </div>
+                        )}
+
+                        {/* 1. 开场自我介绍 */}
+                        {activeRoundPack.openingPitch && (
+                          <div className="rounded-2xl border border-border bg-card p-4 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-foreground">
+                                1. 针对本轮定制的 30~60 秒开场自我介绍
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyText(`opening_pitch_${selectedPrepRound}`, activeRoundPack.openingPitch!)}
+                                className="text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1"
+                              >
+                                {copiedKey === `opening_pitch_${selectedPrepRound}` ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                {copiedKey === `opening_pitch_${selectedPrepRound}` ? "已复制" : "复制"}
+                              </button>
+                            </div>
+                            <p className="rounded-xl bg-muted/40 p-3 text-xs leading-6 text-foreground/90 whitespace-pre-wrap privacy-mask-strong">
+                              {activeRoundPack.openingPitch}
                             </p>
                           </div>
                         )}
 
                         {/* 2. 高频必考题预测 */}
-                        {report.interviewPrep.predictedQuestions && report.interviewPrep.predictedQuestions.length > 0 && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2.5">
-                            <div className="text-xs font-bold text-foreground">2. 高频必考题预测与高分破题思路</div>
+                        {activeRoundPack.predictedQuestions && activeRoundPack.predictedQuestions.length > 0 && (
+                          <div className="rounded-2xl border border-border bg-card p-4 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-foreground">2. 高频必考题预测与高分破题思路</span>
+                              {selectedPrepRound === "ROUND_1" && (
+                                <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[10.5px] font-semibold text-primary">
+                                  本轮核心
+                                </span>
+                              )}
+                            </div>
                             <div className="space-y-2.5">
-                              {report.interviewPrep.predictedQuestions.map((pq, i) => (
+                              {activeRoundPack.predictedQuestions.map((pq, i) => (
                                 <div
                                   key={i}
-                                  className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.03] p-3 text-xs space-y-1.5"
+                                  className="rounded-xl border border-border/80 bg-muted/35 p-3 text-xs space-y-1.5"
                                 >
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="rounded bg-blue-500/12 text-blue-700 dark:text-blue-300 px-1.5 py-0.2 text-[10.5px] font-semibold">
+                                    <span className="rounded bg-primary/12 text-primary px-1.5 py-0.2 text-[10.5px] font-semibold">
                                       {pq.category || "高频题"}
                                     </span>
                                     <span className="font-bold text-foreground">
@@ -2904,48 +3397,49 @@ export default function AiAdvisorPanel({
                         )}
 
                         {/* 3. 个人专属 STAR 腹稿 */}
-                        {report.interviewPrep.starScripts && report.interviewPrep.starScripts.length > 0 && (
-                          <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-3">
+                        {activeRoundPack.starScripts && activeRoundPack.starScripts.length > 0 && (
+                          <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-bold text-foreground">
                                 3. 个人专属 STAR 项目回答腹稿（严格基于真实经历，无虚构数据）
                               </span>
                             </div>
                             <div className="space-y-3">
-                              {report.interviewPrep.starScripts.map((st, i) => (
+                              {activeRoundPack.starScripts.map((st, i) => (
                                 <div
                                   key={i}
-                                  className="rounded-xl border border-violet-500/25 bg-violet-500/[0.04] p-3.5 space-y-2.5 text-xs privacy-mask-strong"
+                                  className="rounded-xl border border-primary/20 bg-primary/[0.035] p-3.5 space-y-2.5 text-xs privacy-mask-strong"
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="font-bold text-violet-900 dark:text-violet-200">{st.title}</span>
+                                    <span className="font-bold text-foreground">{st.title}</span>
                                     {st.targetCompetency && (
-                                      <span className="rounded-full bg-white dark:bg-black/25 border border-violet-500/25 px-2 py-0.5 text-[10.5px] font-medium text-violet-700 dark:text-violet-300">
+                                      <span className="rounded-full bg-card border border-primary/25 px-2 py-0.5 text-[10.5px] font-medium text-primary">
                                         证明能力：{st.targetCompetency}
                                       </span>
                                     )}
                                   </div>
                                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-violet-500/15 p-2.5 leading-5">
-                                      <strong className="text-violet-700 dark:text-violet-300">S 背景：</strong>
+                                    <div className="rounded-lg bg-card border border-border/80 p-2.5 leading-5">
+                                      <strong className="text-primary">S 背景：</strong>
                                       <span className="text-foreground/90">{st.situation}</span>
                                     </div>
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-violet-500/15 p-2.5 leading-5">
-                                      <strong className="text-violet-700 dark:text-violet-300">T 任务：</strong>
+                                    <div className="rounded-lg bg-card border border-border/80 p-2.5 leading-5">
+                                      <strong className="text-primary">T 任务：</strong>
                                       <span className="text-foreground/90">{st.task}</span>
                                     </div>
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-violet-500/15 p-2.5 leading-5">
-                                      <strong className="text-violet-700 dark:text-violet-300">A 行动：</strong>
+                                    <div className="rounded-lg bg-card border border-border/80 p-2.5 leading-5">
+                                      <strong className="text-primary">A 行动：</strong>
                                       <span className="text-foreground/90">{st.action}</span>
                                     </div>
-                                    <div className="rounded-lg bg-white dark:bg-[#171d29] border border-emerald-500/25 p-2.5 leading-5">
+                                    <div className="rounded-lg bg-card border border-emerald-500/25 p-2.5 leading-5">
                                       <strong className="text-emerald-700 dark:text-emerald-300">R 结果呈现：</strong>
                                       <span className="text-foreground/90">{st.resultGuide}</span>
                                     </div>
                                   </div>
                                   {st.avoidPitfall && (
-                                    <div className="text-[11px] text-amber-800 dark:text-amber-300">
-                                      ⚠ 讲述避坑：{st.avoidPitfall}
+                                    <div className="text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-1">
+                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                      <span>讲述避坑：{st.avoidPitfall}</span>
                                     </div>
                                   )}
                                 </div>
@@ -2956,15 +3450,22 @@ export default function AiAdvisorPanel({
 
                         {/* 4. 短板追问攻防 + 5. 反问面试官 + 6. 谈薪脚本 */}
                         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                          {report.interviewPrep.weaknessDefenses && report.interviewPrep.weaknessDefenses.length > 0 && (
-                            <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2.5 text-xs">
+                          {activeRoundPack.weaknessDefenses && activeRoundPack.weaknessDefenses.length > 0 && (
+                            <div className="rounded-2xl border border-border bg-card p-4 space-y-2.5 text-xs">
                               <div className="font-bold text-foreground">4. 短板与薄弱点追问攻防</div>
                               <div className="space-y-2">
-                                {report.interviewPrep.weaknessDefenses.map((wd, i) => (
-                                  <div key={i} className="rounded-xl bg-amber-500/[0.06] border border-amber-500/20 p-3 space-y-1 privacy-mask">
-                                    <div className="font-semibold text-amber-900 dark:text-amber-200">短板：{wd.weakness}</div>
+                                {activeRoundPack.weaknessDefenses.map((wd, i) => (
+                                  <div
+                                    key={i}
+                                    className="rounded-xl bg-amber-500/[0.06] border border-amber-500/20 p-3 space-y-1 privacy-mask"
+                                  >
+                                    <div className="font-semibold text-amber-900 dark:text-amber-200">
+                                      短板：{wd.weakness}
+                                    </div>
                                     {wd.likelyFollowUp && (
-                                      <div className="text-[11px] text-muted-foreground">可能追问：{wd.likelyFollowUp}</div>
+                                      <div className="text-[11px] text-muted-foreground">
+                                        可能追问：{wd.likelyFollowUp}
+                                      </div>
                                     )}
                                     <div className="text-[11.5px] leading-5 text-foreground/90">
                                       <strong>化解话术：</strong>
@@ -2977,17 +3478,17 @@ export default function AiAdvisorPanel({
                           )}
 
                           <div className="space-y-4">
-                            {report.interviewPrep.reverseQuestions && report.interviewPrep.reverseQuestions.length > 0 && (
-                              <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2.5 text-xs">
+                            {activeRoundPack.reverseQuestions && activeRoundPack.reverseQuestions.length > 0 && (
+                              <div className="rounded-2xl border border-border bg-card p-4 space-y-2.5 text-xs">
                                 <div className="font-bold text-foreground flex items-center gap-1.5">
-                                  <Compass className="h-3.5 w-3.5 text-blue-500" />
-                                  5. 反向考察面试官清单
+                                  <Compass className="h-3.5 w-3.5 text-primary" />
+                                  {activeRoundMeta.reverseQuestionTitle}
                                 </div>
                                 <div className="space-y-2">
-                                  {report.interviewPrep.reverseQuestions.map((rq, i) => (
-                                    <div key={i} className="rounded-lg bg-slate-50 dark:bg-white/[0.04] p-2.5 space-y-0.5">
+                                  {activeRoundPack.reverseQuestions.map((rq, i) => (
+                                    <div key={i} className="rounded-lg bg-muted/40 p-2.5 space-y-0.5">
                                       <div className="font-medium text-foreground">
-                                        <span className="rounded bg-blue-500/12 text-blue-700 dark:text-blue-300 px-1.5 py-0.2 text-[10px] mr-1.5">
+                                        <span className="rounded bg-primary/12 text-primary px-1.5 py-0.2 text-[10px] mr-1.5">
                                           {rq.category || "核实"}
                                         </span>
                                         {rq.question}
@@ -3001,14 +3502,21 @@ export default function AiAdvisorPanel({
                               </div>
                             )}
 
-                            {report.interviewPrep.salaryNegotiationScript && (
-                              <div className="rounded-2xl border border-[#d7e0ec] dark:border-white/[0.11] bg-white dark:bg-[#171d29] p-4 space-y-2 text-xs">
-                                <div className="font-bold text-foreground flex items-center gap-1.5">
-                                  <HelpCircle className="h-3.5 w-3.5 text-emerald-600" />
-                                  6. 谈薪与底线话术脚本
+                            {activeRoundPack.salaryNegotiationScript && (
+                              <div className="rounded-2xl border border-border bg-card p-4 space-y-2 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="font-bold text-foreground flex items-center gap-1.5">
+                                    <HelpCircle className="h-3.5 w-3.5 text-emerald-600" />
+                                    {activeRoundMeta.salaryCardTitle}
+                                  </div>
+                                  {selectedPrepRound === "HR" && (
+                                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                      本轮核心
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 p-3 text-[11.5px] leading-6 text-foreground/90 whitespace-pre-wrap privacy-mask-strong">
-                                  {report.interviewPrep.salaryNegotiationScript}
+                                  {activeRoundPack.salaryNegotiationScript}
                                 </p>
                               </div>
                             )}
@@ -3076,11 +3584,17 @@ export default function AiAdvisorPanel({
         totalOnPage={filteredItems.length}
         onPrev={() => {
           const idx = filteredItems.findIndex((it) => it.jobId === selectedJobId)
-          if (idx > 0) setSelectedJobId(filteredItems[idx - 1].jobId)
+          if (idx > 0) {
+            clearPendingFocus()
+            setSelectedJobId(filteredItems[idx - 1].jobId)
+          }
         }}
         onNext={() => {
           const idx = filteredItems.findIndex((it) => it.jobId === selectedJobId)
-          if (idx >= 0 && idx < filteredItems.length - 1) setSelectedJobId(filteredItems[idx + 1].jobId)
+          if (idx >= 0 && idx < filteredItems.length - 1) {
+            clearPendingFocus()
+            setSelectedJobId(filteredItems[idx + 1].jobId)
+          }
         }}
         onClose={() => setDrawerOpen(false)}
         prefHint={prefHint}

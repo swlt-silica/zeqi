@@ -1,5 +1,7 @@
 'use client'
 
+import { CareerSource } from '@/app/components/CareerSource'
+
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
@@ -207,6 +209,7 @@ export function DirectionExplorerDrawer({
 
         {result && (
           <div className="space-y-2.5 pt-1">
+            <CareerSource text={result.careerSource}/>
             {result.overallSummary && (
               <div className="rounded-lg bg-primary/[0.06] px-3 py-2 text-xs text-foreground leading-relaxed privacy-mask">
                 {result.overallSummary}

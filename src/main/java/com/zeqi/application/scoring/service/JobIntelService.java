@@ -60,11 +60,11 @@ public class JobIntelService {
     private static final int MAX_IMAGES_PER_LOG = 6;
     private static final int MAX_IMAGES_PER_EXTRACTION = 4;
     private static final int INTEL_PROMPT_TARGET = 3600;
-    private static final Pattern FUNDING_TOPIC = Pattern.compile("融资|资金|预算|盈利|亏损|现金流|经费|产线投入|核心业务线");
-    private static final Pattern OUTLOOK_TOPIC = Pattern.compile("行业|赛道|竞品|市场前景|政策周期|增长空间|市场需求|监管政策");
-    private static final Pattern FUNDING_DETAIL = Pattern.compile("\\d|充足|不足|充裕|有限|紧张|到位|获批|完成|到账|增加|减少|缩减|扩大|已获|获得|没有|无预算|未融资|转正|正向|负向|持续盈利|持续亏损|尚未盈利|转亏为盈");
-    private static final Pattern OUTLOOK_DETAIL = Pattern.compile("\\d|增长(?!空间)|增速|扩张|收缩|下滑|下行|上行|放缓|饱和|增长空间(?:大|小|有限)|竞争激烈|需求旺盛|需求疲弱|扶持|收紧|下降|上升|份额|成熟|集中度");
-    private static final Pattern UNCERTAIN_INTEL = Pattern.compile("[？?]|未知|不清楚|不确定|不详|不了解|待核实|待确认|待查|待补|没问|没说|未透露|未披露|未公开|未说明|未确认|想了解|需了解|是否|能否|多少|如何|听说|传闻|猜测|假设");
+    private static final Pattern FUNDING_TOPIC = Pattern.compile("融资|资金|预算|盈利|亏损|现金流|经费|产线投入|核心业务线|研发投入|业务投入|欠薪");
+    private static final Pattern OUTLOOK_TOPIC = Pattern.compile("行业(?:前景|趋势|周期|景气|格局|规模|增速|增长|下行|上行|萎缩|衰退|竞争|政策|红利|天花板|(?:正|在|持续|明显|整体|同比|环比)?(?:增长|增速|扩张|收缩|萎缩|下滑|下行|上行|向好|景气|低迷|放缓|饱和|衰退))|赛道|竞品|市场前景|政策周期|增长空间|市场需求|监管政策");
+    private static final Pattern FUNDING_DETAIL = Pattern.compile("\\d|充足|不足|充裕|充沛|有限|紧张|吃紧|稳定|充实|正常|到位|获批|完成|到账|增加|减少|缩减|削减|扩大|已获|获得|没有|无预算|未融资|转正|正向|负向|持续盈利|持续亏损|尚未盈利|转亏为盈|断裂|拖欠|裁撤");
+    private static final Pattern OUTLOOK_DETAIL = Pattern.compile("\\d|增长(?!空间)|增速|扩张|收缩|萎缩|下滑|下行|上行|向好|景气|低迷|放缓|饱和|红海|蓝海|内卷|增长空间(?:大|小|有限)|竞争激烈|需求旺盛|需求疲弱|扶持|收紧|下降|上升|份额|成熟|集中度");
+    private static final Pattern UNCERTAIN_INTEL = Pattern.compile("[？?]|未知|不清楚|不确定|不详|不了解|待核实|待确认|待查|待补|没问|没说|未透露|未披露|未公开|未说明|未确认|想了解|需了解|是否|能否|多少|如何|听说|传闻|猜测|假设|可能|或许|大概|也许|估计|似乎|貌似");
     private static final Pattern SAFE_IMAGE_NAME = Pattern.compile("^intel_[a-f0-9-]{8,64}\\.(png|jpg|jpeg|webp|gif)$");
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .registerModule(new JavaTimeModule())
@@ -523,10 +523,52 @@ public class JobIntelService {
     public static boolean hasUnappliedIntel(List<JobIntelLogDto> logs, JobEvaluationEntity aiEval) {
         String applied = aiEval != null ? aiEval.getAiIntelInputHash() : null;
         if (applied == null) return logs != null && !logs.isEmpty();
-        return !applied.equals(intelInputHash(logs));
+        return !matchesStoredIntelHash(applied, logs);
     }
 
-    private static String intelInputHash(List<JobIntelLogDto> logs) {
+    /**
+     * 校验已持久化的情报输入哈希是否仍与当前情报列表一致。
+     * 兼容 v1.3.0-beta.2 之前将 SOURCE_INTERVIEW_HR 展示文案写作「HR 终面」的历史哈希，
+     * 避免单纯展示名称调整触发存量用户误报待重评。
+     */
+    public static boolean matchesStoredIntelHash(String storedHash, List<JobIntelLogDto> logs) {
+        if (storedHash == null) return logs == null || logs.isEmpty();
+        if (storedHash.equals(intelInputHash(logs))) return true;
+        String legacy = legacyHrLabelIntelInputHash(logs);
+        return legacy != null && storedHash.equals(legacy);
+    }
+
+    static String legacyHrLabelIntelInputHash(List<JobIntelLogDto> logs) {
+        if (logs == null || logs.isEmpty()) return null;
+        boolean hasHr = logs.stream().anyMatch(l -> l != null && M3DecisionModels.SOURCE_INTERVIEW_HR.equals(l.getSourceType()));
+        if (!hasHr) return null;
+        List<JobIntelLogDto> legacyView = new ArrayList<>(logs.size());
+        for (JobIntelLogDto row : logs) {
+            if (row != null && M3DecisionModels.SOURCE_INTERVIEW_HR.equals(row.getSourceType())
+                    && !"HR 终面".equals(row.getSourceTypeLabel())) {
+                legacyView.add(JobIntelLogDto.builder()
+                        .id(row.getId())
+                        .platform(row.getPlatform())
+                        .jobKey(row.getJobKey())
+                        .sourceRowId(row.getSourceRowId())
+                        .sourceType(row.getSourceType())
+                        .sourceTypeLabel("HR 终面")
+                        .title(row.getTitle())
+                        .content(row.getContent())
+                        .qaAnswers(row.getQaAnswers())
+                        .structuredFacts(row.getStructuredFacts())
+                        .images(row.getImages())
+                        .createdAt(row.getCreatedAt())
+                        .updatedAt(row.getUpdatedAt())
+                        .build());
+            } else {
+                legacyView.add(row);
+            }
+        }
+        return intelInputHash(legacyView);
+    }
+
+    static String intelInputHash(List<JobIntelLogDto> logs) {
         if (logs == null || logs.isEmpty()) return "";
         try {
             byte[] snapshot = MAPPER.writeValueAsBytes(logs);
@@ -614,9 +656,21 @@ public class JobIntelService {
     // ==================== 供 AiDeepAnalysisService 使用的脱敏一手情报上下文 ====================
 
     public record SanitizedIntelContext(int logCount, int answeredQuestionCount, String promptBlock,
-                                        Set<String> supportedExternalDims, String inputHash) {
+                                        Set<String> supportedExternalDims, String inputHash, String legacyInputHash) {
+        public SanitizedIntelContext(int logCount, int answeredQuestionCount, String promptBlock,
+                                     Set<String> supportedExternalDims, String inputHash) {
+            this(logCount, answeredQuestionCount, promptBlock, supportedExternalDims, inputHash, null);
+        }
+
+        public boolean matchesStoredHash(String storedHash) {
+            if (storedHash == null) return logCount == 0;
+            String expected = inputHash != null ? inputHash : "";
+            if (expected.equals(storedHash)) return true;
+            return legacyInputHash != null && legacyInputHash.equals(storedHash);
+        }
+
         public static SanitizedIntelContext empty() {
-            return new SanitizedIntelContext(0, 0, "", Set.of(), "");
+            return new SanitizedIntelContext(0, 0, "", Set.of(), "", null);
         }
     }
 
@@ -625,6 +679,7 @@ public class JobIntelService {
         if (logs.isEmpty()) return SanitizedIntelContext.empty();
         // 基于同一次读取生成输入版本，分析完成时不会把稍后新增、编辑或删除的情报当成已应用。
         String inputHash = intelInputHash(logs);
+        String legacyInputHash = legacyHrLabelIntelInputHash(logs);
         StructuredIntelFactsDto merged = mergeStructuredFacts(logs);
         StringBuilder sb = new StringBuilder();
         Set<String> supported = new HashSet<>();
@@ -682,7 +737,7 @@ public class JobIntelService {
             supported.addAll(entry.supportedDims());
             answeredCount += entry.answeredCount();
         }
-        return new SanitizedIntelContext(selected.size(), answeredCount, sb.toString().trim(), Set.copyOf(supported), inputHash);
+        return new SanitizedIntelContext(selected.size(), answeredCount, sb.toString().trim(), Set.copyOf(supported), inputHash, legacyInputHash);
     }
 
     private record IntelPromptEntry(String text, Set<String> supportedDims, int answeredCount) {}
@@ -714,6 +769,17 @@ public class JobIntelService {
         if (value.isBlank()) return;
         target.append("- ").append(label).append("：").append(value).append('\n');
         collectExternalEvidence(supported, "", value);
+    }
+
+    /**
+     * 从任意已脱敏的人工核实文本（如公司背调人工备注、一手面试情报）中识别具备具体事实依据的外部客观维度。
+     * 含猜测/传闻/疑问词的分句一律忽略，严守诚实未知与零编造底线。
+     */
+    public static Set<String> detectSupportedExternalDims(String sanitizedText) {
+        if (sanitizedText == null || sanitizedText.isBlank()) return Set.of();
+        Set<String> supported = new LinkedHashSet<>();
+        collectExternalEvidence(supported, "", sanitizedText);
+        return Set.copyOf(supported);
     }
 
     private static void collectExternalEvidence(Set<String> supported, String question, String evidence) {
@@ -1182,7 +1248,8 @@ public class JobIntelService {
 
     private static String sanitize(String raw, int maxLen) {
         if (raw == null || raw.isBlank()) return "";
-        String cleaned = ResumeSanitizer.sanitizeForExternalAi(raw).trim();
+        String redacted = com.zeqi.application.career.CareerPrivacy.redactInline(raw);
+        String cleaned = ResumeSanitizer.sanitizeForExternalAi(redacted).trim();
         return cleaned.length() <= maxLen ? cleaned : cleaned.substring(0, maxLen) + "...";
     }
 

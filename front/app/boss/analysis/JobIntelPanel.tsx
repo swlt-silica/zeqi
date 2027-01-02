@@ -152,7 +152,8 @@ const SOURCE_TYPES = [
   { key: "HR_CHAT", label: "HR 沟通" },
   { key: "INTERVIEW_ROUND_1", label: "一面反馈" },
   { key: "INTERVIEW_ROUND_2", label: "二面 / 总监面" },
-  { key: "INTERVIEW_HR", label: "HR 终面" },
+  { key: "INTERVIEW_ROUND_3", label: "三面 / 老板面" },
+  { key: "INTERVIEW_HR", label: "HR 面" },
   { key: "OFFER_TERMS", label: "Offer 条款" },
   { key: "USER_INVESTIGATION", label: "其他核实" },
 ] as const
@@ -165,6 +166,19 @@ const WORK_SCHEDULES = [
   { value: "BIG_SMALL", label: "大小周（约 52h/周）" },
   { value: "996", label: "单休 / 996（约 63h/周）" },
 ] as const
+
+const WORK_SCHEDULE_SHORT_LABELS: Record<string, string> = {
+  "965": "双休 965",
+  FLEXIBLE: "弹性双休",
+  "995": "双休加班 995",
+  BIG_SMALL: "大小周",
+  "996": "单休 / 996",
+}
+
+function formatWorkScheduleChip(raw?: string | null): string {
+  const code = (raw || "").trim().toUpperCase()
+  return WORK_SCHEDULE_SHORT_LABELS[code] || (raw || "").trim()
+}
 
 const MAX_INTEL_IMAGES = 6
 const MAX_RECOGNIZED_IMAGES = 4
@@ -1193,7 +1207,7 @@ export default function JobIntelPanel({
                     )}
                     {item.structuredFacts.workSchedule && (
                       <span className="rounded-md bg-sky-500/10 text-sky-800 dark:text-sky-300 px-2 py-0.5">
-                        作息：{item.structuredFacts.workSchedule}
+                        作息：{formatWorkScheduleChip(item.structuredFacts.workSchedule)}
                       </span>
                     )}
                     {item.structuredFacts.probationDiscountPct != null && (

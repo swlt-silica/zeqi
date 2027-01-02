@@ -631,11 +631,37 @@ public class ResumeParserService {
         if (sb.length() > 0) {
             sb.append("。");
         }
-        String singleLinePreview = sanitizedText.replaceAll("\\s+", " ").trim();
+        String singleLinePreview = stripMarkdownForSummary(sanitizedText);
         if (sb.length() < 120 && !singleLinePreview.isEmpty()) {
             sb.append(truncate(singleLinePreview, Math.max(80, 260 - sb.length())));
         }
         return truncate(ResumeSanitizer.sanitizeForExternalAi(sb.toString()), 320);
+    }
+
+    /** #4: 剥离 Markdown 标题符、列表符与加粗标记，避免本地默认打招呼简介里出现原始 # / ## / ###。 */
+    private static String stripMarkdownForSummary(String text) {
+        if (text == null || text.isBlank()) return "";
+        List<String> prose = new ArrayList<>();
+        for (String rawLine : text.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            // 跳过纯 Markdown 章节标题行（如 "# 简历" / "## 个人简介" / "## 核心技能"）
+            if (line.matches("^#{1,6}\\s+.*$")) {
+                String heading = line.replaceFirst("^#{1,6}\\s+", "").trim();
+                if (heading.length() <= 16) continue;
+                line = heading;
+            }
+            line = line.replaceFirst("^[-*•>]+\\s*", "")
+                    .replaceAll("\\*\\*([^*]+)\\*\\*", "$1")
+                    .replaceAll("__([^_]+)__", "$1")
+                    .replaceAll("`([^`]+)`", "$1")
+                    .trim();
+            if (!line.isEmpty()) {
+                prose.add(line);
+                if (prose.size() >= 4) break;
+            }
+        }
+        return String.join("；", prose).replaceAll("\\s+", " ").trim();
     }
 
     private static String normalizeCity(String raw) {

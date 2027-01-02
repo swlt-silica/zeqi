@@ -641,7 +641,7 @@ public class ResumeTailorService {
     }
 
     private static String protect(String text,String title) {
-        return ResumeSanitizer.sanitizeResumeWithReportForExternalAi(safe(text),title).sanitizedText();
+        return com.zeqi.application.career.CareerPrivacy.resume(safe(text),title);
     }
 
     private static boolean isDerived(ResumeTailorWorkbenchDto dto) {
@@ -666,12 +666,13 @@ public class ResumeTailorService {
         selected.needsRecheck().stream().filter(relevant).forEach(e -> dto.getConflictFactIds().add(e.id()));
         var candidates = new java.util.LinkedHashMap<String,String>();
         selected.usable().stream().filter(relevant)
-                .limit(24).forEach(e -> candidates.put(e.id(),protect(e.factMeta().experienceAnchor()+" · "+e.content(),dto.getSourceResumeTitle())));
+                .filter(e -> !CareerFactSelectorService.sanitizedFact(e).isBlank())
+                .limit(24).forEach(e -> candidates.put(e.id(),CareerFactSelectorService.sanitizedFact(e)));
         if (candidates.isEmpty()) return candidates;
         // 先核对，只有明确通过的条目才进入写作请求。遗漏、矛盾、无法解析均不自动引用。
         var verified = new java.util.LinkedHashMap<String,String>();
         try {
-            var check = callModel(ResumeTailorPrompts.CHECK,"当前母版：\n"+master+"\n目标："+job+"\n素材："+new JSONObject(candidates));
+            var check = callModel(ResumeTailorPrompts.CHECK,"当前母版：\n"+master+"\n目标："+job+"\n用户已确认补充素材："+new JSONObject(candidates));
             var result = AiService.extractJsonObject(check.content());
             for (var e : candidates.entrySet()) {
                 String state = result.optString(e.getKey(),"UNKNOWN");

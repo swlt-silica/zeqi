@@ -12,6 +12,8 @@ import UpdateAvailableToast from "./components/UpdateAvailableToast";
 import { WhaleEasterEggLayer } from "./components/WhaleThemeArt";
 import { PrivacyProvider } from "./components/PrivacyProvider";
 import { SingleDeliverProvider } from "./components/SingleDeliverProvider";
+import { AdvisorSessionProvider } from "./assistant/AdvisorSessionProvider";
+import { AdvisorGlobalDrawer } from "./assistant/AdvisorGlobalDrawer";
 import FeedbackReasonToast from "./components/FeedbackReasonToast";
 import { ThemeProvider } from "next-themes";
 import { MotionConfig } from "framer-motion";
@@ -66,15 +68,18 @@ export default function RootLayout({
               <AuthLockProvider>
                 <DisclaimerProvider>
                   <SingleDeliverProvider>
-                    <div className="flex min-h-screen">
-                      <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
-                      <ContentArea sidebarCollapsed={sidebarCollapsed}>
-                        {children}
-                      </ContentArea>
-                    </div>
-                    <PresenceUpgradeNoticeCard />
-                    <UpdateAvailableToast />
-                    <FeedbackReasonToast />
+                    <AdvisorSessionProvider>
+                      <div className="flex min-h-screen">
+                        <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
+                        <ContentArea sidebarCollapsed={sidebarCollapsed}>
+                          {children}
+                        </ContentArea>
+                      </div>
+                      <AdvisorGlobalDrawer />
+                      <PresenceUpgradeNoticeCard />
+                      <UpdateAvailableToast />
+                      <FeedbackReasonToast />
+                    </AdvisorSessionProvider>
                   </SingleDeliverProvider>
                 </DisclaimerProvider>
               </AuthLockProvider>

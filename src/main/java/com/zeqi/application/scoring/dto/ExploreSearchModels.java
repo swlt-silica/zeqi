@@ -350,6 +350,7 @@ public final class ExploreSearchModels {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class DirectionExploreResponse {
+        private String careerSource;
         private String overallSummary;
         @Builder.Default
         private List<DirectionCardDto> directions = new ArrayList<>();
